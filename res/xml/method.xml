@@ -5,5 +5,8 @@
     <subtype
         android:imeSubtypeLocale="en_US"
         android:imeSubtypeMode="keyboard"
-        android:label="@string/subtype_en_us" />
+        android:isAsciiCapable="true"
+        android:label="@string/subtype_en_us"
+        android:languageTag="en-US"
+        android:subtypeId="0x52454401" />
 </input-method>

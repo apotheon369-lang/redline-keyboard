@@ -2,19 +2,28 @@ package dev.redline.keyboard;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
+import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.Window;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -28,7 +37,7 @@ import android.widget.Toast;
 import java.util.List;
 
 /**
- * Redline Keyboard v2.0 Neon Command & Customization Studio.
+ * Redline Keyboard Neon Command & Customization Studio.
  * Includes AI Voice mic permission manager, Font Studio (6 bundled + custom .ttf/.otf import),
  * Neon Overdrive intensity & 6 themes, Swipe Typing controls, ergonomics, and custom snippets.
  */
@@ -37,24 +46,78 @@ public final class RedlineSettingsActivity extends Activity {
     public static final String EXTRA_REQUEST_MIC = "redline_request_mic";
     private static final int REQ_MIC_PERM = 701;
     private static final int REQ_PICK_FONT = 702;
+    private static final int REQ_PICK_DEVBAR_FONT = 703;
+
+    private static final String STATE_SANDBOX = "state_sandbox";
+    private static final String STATE_SNIP_DRAFT = "state_snip_draft";
+    private static final String STATE_SCROLL_Y = "state_scroll_y";
+
+    private static final Typeface MONO_BOLD = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
 
     private RedlinePrefs prefs;
     private float dp;
+    private ScrollView scrollView;
+    private EditText sandboxEdit;
+    private EditText snipInputEdit;
     private TextView statusBadge;
     private Button micBtn;
     private LinearLayout themeGrid;
     private LinearLayout fontGrid;
     private LinearLayout snippetContainer;
 
+    private String savedSandboxText = "";
+    private String savedSnipDraft = "";
+    private int savedScrollY = 0;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new RedlinePrefs(this);
         dp = getResources().getDisplayMetrics().density;
+
+        if (savedInstanceState != null) {
+            savedSandboxText = savedInstanceState.getString(STATE_SANDBOX, "");
+            savedSnipDraft = savedInstanceState.getString(STATE_SNIP_DRAFT, "");
+            savedScrollY = savedInstanceState.getInt(STATE_SCROLL_Y, 0);
+        }
+
         buildUi();
 
-        if (getIntent() != null && getIntent().getBooleanExtra(EXTRA_REQUEST_MIC, false)) {
+        if (savedInstanceState == null && getIntent() != null
+                && getIntent().getBooleanExtra(EXTRA_REQUEST_MIC, false)) {
+            getIntent().removeExtra(EXTRA_REQUEST_MIC);
             requestMicPermission();
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent != null && intent.getBooleanExtra(EXTRA_REQUEST_MIC, false)) {
+            intent.removeExtra(EXTRA_REQUEST_MIC);
+            requestMicPermission();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        captureTransientState();
+        outState.putString(STATE_SANDBOX, savedSandboxText);
+        outState.putString(STATE_SNIP_DRAFT, savedSnipDraft);
+        outState.putInt(STATE_SCROLL_Y, savedScrollY);
+    }
+
+    private void captureTransientState() {
+        if (sandboxEdit != null && sandboxEdit.getText() != null) {
+            savedSandboxText = sandboxEdit.getText().toString();
+        }
+        if (snipInputEdit != null && snipInputEdit.getText() != null) {
+            savedSnipDraft = snipInputEdit.getText().toString();
+        }
+        if (scrollView != null) {
+            savedScrollY = scrollView.getScrollY();
         }
     }
 
@@ -65,11 +128,37 @@ public final class RedlineSettingsActivity extends Activity {
         updateMicButton();
     }
 
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            // Immediately refresh IME status after system input method picker dialog closes
+            updateImeStatus();
+            updateMicButton();
+        }
+    }
+
     private void requestMicPermission() {
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_PERM);
-        } else {
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
             Toast.makeText(this, "AI Voice microphone is ready! Tap 🎙 on the keyboard.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (prefs.wasMicPermissionAsked() && !shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO)) {
+            Toast.makeText(this, "Enable Microphone permission in Android App Info.", Toast.LENGTH_LONG).show();
+            openAppInfoSettings();
+            return;
+        }
+        prefs.setMicPermissionAsked(true);
+        requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC_PERM);
+    }
+
+    private void openAppInfoSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.fromParts("package", getPackageName(), null));
+            startActivity(i);
+        } catch (Throwable t) {
+            Toast.makeText(this, "Open Android Settings → Apps → Redline Keyboard → Permissions", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -78,42 +167,64 @@ public final class RedlineSettingsActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == REQ_MIC_PERM) {
             updateMicButton();
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            if (grantResults != null && grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this, "Microphone granted — tap 🎙 on Redline to dictate!", Toast.LENGTH_SHORT).show();
             } else {
-                Toast.makeText(this, "Microphone permission denied — enable it in Android App Info.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Microphone permission denied — tap again to open App Info.", Toast.LENGTH_LONG).show();
             }
         }
     }
 
     private void launchFontPicker() {
+        launchFontPicker(REQ_PICK_FONT);
+    }
+
+    private void launchFontPicker(int requestCode) {
+        final int REQ_PICK_FONT = requestCode;
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
         intent.setType("*/*");
-        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
-                "font/ttf", "font/otf", "application/x-font-ttf", "application/x-font-opentype",
-                "application/octet-stream"
-        });
         try {
             startActivityForResult(intent, REQ_PICK_FONT);
+        } catch (ActivityNotFoundException e) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.setType("*/*");
+                startActivityForResult(fallback, REQ_PICK_FONT);
+            } catch (Throwable t) {
+                Toast.makeText(this, "Unable to open file picker on this device.", Toast.LENGTH_SHORT).show();
+            }
         } catch (Throwable t) {
-            Toast.makeText(this, "Unable to open font picker", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Unable to open font picker.", Toast.LENGTH_SHORT).show();
         }
     }
 
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_PICK_DEVBAR_FONT && resultCode == RESULT_OK && data != null) {
+            Uri uri = data.getData();
+            if (uri != null && RedlineFonts.importDevBarFont(this, uri)) {
+                prefs.setDevBarFontName(sanitizeFontDisplayName(queryDisplayName(uri), uri));
+                prefs.setDevBarFont(RedlineFonts.DEVBAR_CUSTOM);
+                Toast.makeText(this, "Dev bar font loaded: " + prefs.getDevBarFontName() + " — open Termux or tap >_ to see it", Toast.LENGTH_LONG).show();
+                rebuildUiPreservingState();
+            } else {
+                Toast.makeText(this, "Invalid font file — choose a valid .ttf or .otf file (max 12MB).", Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
         if (requestCode == REQ_PICK_FONT && resultCode == RESULT_OK && data != null) {
             Uri uri = data.getData();
             if (uri != null && RedlineFonts.importCustomFont(this, uri)) {
-                String name = queryDisplayName(uri);
-                prefs.setCustomFontName(name != null ? name : "Custom Font");
+                String name = sanitizeFontDisplayName(queryDisplayName(uri), uri);
+                prefs.setCustomFontName(name);
                 prefs.setFontId(RedlineFonts.ID_CUSTOM);
                 Toast.makeText(this, "Custom font loaded: " + prefs.getCustomFontName(), Toast.LENGTH_SHORT).show();
-                buildUi();
+                rebuildUiPreservingState();
             } else {
-                Toast.makeText(this, "Invalid font file — pick a .ttf or .otf file.", Toast.LENGTH_LONG).show();
+                Toast.makeText(this, "Invalid font file — choose a valid .ttf or .otf file (max 12MB).", Toast.LENGTH_LONG).show();
             }
         }
     }
@@ -127,22 +238,112 @@ public final class RedlineSettingsActivity extends Activity {
         return null;
     }
 
+    private static String sanitizeFontDisplayName(String displayName, Uri uri) {
+        String raw = displayName;
+        if (raw == null || raw.trim().isEmpty()) {
+            raw = uri != null ? uri.getLastPathSegment() : null;
+        }
+        if (raw == null || raw.trim().isEmpty()) {
+            return "Custom Font";
+        }
+        int slash = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf(':'));
+        if (slash >= 0 && slash + 1 < raw.length()) {
+            raw = raw.substring(slash + 1);
+        }
+        raw = raw.trim();
+        if (raw.length() > 40) {
+            raw = raw.substring(0, 39) + "…";
+        }
+        return raw.isEmpty() ? "Custom Font" : raw;
+    }
+
+    private String getVersionLabel() {
+        try {
+            PackageInfo pi = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
+                return "v" + pi.versionName;
+            }
+        } catch (Throwable ignored) {}
+        return "v2.4";
+    }
+
+    private void rebuildUiPreservingState() {
+        captureTransientState();
+        buildUi();
+    }
+
+    private void configureSystemBars(RedlineTheme t) {
+        try {
+            Window w = getWindow();
+            if (w == null) return;
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
+            }
+            w.setStatusBarColor(t.deckBg);
+            w.setNavigationBarColor(t.deckBg);
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController ctrl = w.getInsetsController();
+                if (ctrl != null) {
+                    ctrl.setSystemBarsAppearance(
+                            0,
+                            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                }
+            } else {
+                View decor = w.getDecorView();
+                int flags = decor.getSystemUiVisibility();
+                flags &= ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+                if (Build.VERSION.SDK_INT >= 27) {
+                    flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                }
+                decor.setSystemUiVisibility(flags);
+            }
+        } catch (Throwable ignored) {}
+    }
+
     private void buildUi() {
         RedlineTheme t = prefs.getTheme();
         Typeface activeTf = RedlineFonts.load(this, prefs.getFontId(), true);
 
-        getWindow().setStatusBarColor(t.deckBg);
-        getWindow().setNavigationBarColor(t.deckBg);
+        configureSystemBars(t);
 
         ScrollView scroll = new ScrollView(this);
         scroll.setBackgroundColor(t.deckBg);
         scroll.setFillViewport(true);
-        scroll.setFitsSystemWindows(true);
+        scroll.setFitsSystemWindows(false);
+        this.scrollView = scroll;
+
+        final int baseH = px(16);
+        final int baseTop = px(14);
+        final int baseBottom = px(38);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(px(16), px(18), px(16), px(38));
+        root.setPadding(baseH, baseTop, baseH, baseBottom);
         scroll.addView(root);
+
+        // Edge-to-edge Android 14/15 + display cutout + IME window insets handling
+        scroll.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = insets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                int bottomInset = Math.max(bars.bottom, ime.bottom);
+                root.setPadding(
+                        baseH + bars.left,
+                        baseTop + bars.top,
+                        baseH + bars.right,
+                        baseBottom + bottomInset);
+                return WindowInsets.CONSUMED;
+            } else {
+                root.setPadding(
+                        baseH + insets.getSystemWindowInsetLeft(),
+                        baseTop + insets.getSystemWindowInsetTop(),
+                        baseH + insets.getSystemWindowInsetRight(),
+                        baseBottom + insets.getSystemWindowInsetBottom());
+                return insets.consumeSystemWindowInsets();
+            }
+        });
 
         // Top neon laser bar
         View laser = new View(this);
@@ -156,7 +357,7 @@ public final class RedlineSettingsActivity extends Activity {
         header.setPadding(0, px(14), 0, px(4));
 
         TextView title = new TextView(this);
-        title.setText("REDLINE // v2.4");
+        title.setText("REDLINE // " + getVersionLabel());
         title.setTextColor(t.primaryText);
         title.setTextSize(21f);
         title.setTypeface(activeTf);
@@ -164,7 +365,7 @@ public final class RedlineSettingsActivity extends Activity {
 
         statusBadge = new TextView(this);
         statusBadge.setTextSize(10.5f);
-        statusBadge.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        statusBadge.setTypeface(MONO_BOLD);
         statusBadge.setPadding(px(8), px(4), px(8), px(4));
         header.addView(statusBadge);
         root.addView(header);
@@ -194,8 +395,17 @@ public final class RedlineSettingsActivity extends Activity {
 
         Button btnSwitch = makeActionButton("2. SWITCH KEYBOARD", t.specialKeyBg, t.primaryText, t.accentSecondary);
         btnSwitch.setOnClickListener(v -> {
-            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
-            if (imm != null) imm.showInputMethodPicker();
+            if (!isImeEnabled()) {
+                Toast.makeText(this, "Enable Redline Keyboard first (Step 1).", Toast.LENGTH_SHORT).show();
+            }
+            try {
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showInputMethodPicker();
+                }
+            } catch (Throwable ex) {
+                Toast.makeText(this, "Open Android Settings → System → Keyboard to switch.", Toast.LENGTH_LONG).show();
+            }
         });
         setupRow.addView(btnSwitch, new LinearLayout.LayoutParams(0, px(44), 1f));
         root.addView(setupRow);
@@ -204,19 +414,24 @@ public final class RedlineSettingsActivity extends Activity {
         addSectionHeader(root, "LIVE TEST DECK (TAP · SWIPE · 🎙 VOICE)", t);
         EditText sandbox = new EditText(this);
         sandbox.setHint("Test glide swipe, 🎙 AI voice dictation, neon glow & custom fonts...");
-        sandbox.setHintTextColor(0xFF686C82);
+        sandbox.setHintTextColor(0xFF8E93AB);
         sandbox.setTextColor(t.primaryText);
         sandbox.setTextSize(15f);
         sandbox.setTypeface(activeTf);
         sandbox.setMinLines(2);
         sandbox.setPadding(px(12), px(12), px(12), px(12));
         sandbox.setBackground(makeCardBg(t.keyBg, t.accentPrimary, 8));
+        if (!savedSandboxText.isEmpty()) {
+            sandbox.setText(savedSandboxText);
+            sandbox.setSelection(savedSandboxText.length());
+        }
+        this.sandboxEdit = sandbox;
         LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sp.bottomMargin = px(10);
         root.addView(sandbox, sp);
 
-        // Core Smart Typing Controls right at top!
+        // Core Smart Typing Controls right at top
         addSectionHeader(root, "SMART TYPING (SWIPE · ASSUMPTION · AUTOCORRECT)", t);
         LinearLayout smartCard = makeCardContainer(t);
         addToggleRow(smartCard, "Swipe / Glide Typing", "Glide across letters with neon trail (auto-spaces & 1-tap ⌫ undo)",
@@ -227,6 +442,8 @@ public final class RedlineSettingsActivity extends Activity {
                 prefs.isNextWordEnabled(), t, v -> prefs.setNextWordEnabled(v));
         addToggleRow(smartCard, "Word Suggestion Strip", "Show top 3 live completions, fixes & next-word chips",
                 prefs.isSuggestionsEnabled(), t, v -> prefs.setSuggestionsEnabled(v));
+        addToggleRow(smartCard, "◐ Incognito Always", "Learn nothing & keep copies out of history everywhere (auto-on in incognito tabs & password fields)",
+                prefs.isIncognitoAlways(), t, v -> prefs.setIncognitoAlways(v));
         root.addView(smartCard);
 
         // AI Voice Section
@@ -239,7 +456,7 @@ public final class RedlineSettingsActivity extends Activity {
         voiceCard.addView(micBtn, mbp);
         addToggleRow(voiceCard, "Smart Voice Punctuation", "Auto-convert 'period', 'comma', 'question mark', 'new line'",
                 prefs.isVoiceSmartPunct(), t, v -> prefs.setVoiceSmartPunct(v));
-        addToggleRow(voiceCard, "Always Use Foreground Voice Overlay", "Opens floating neon mic HUD (guaranteed on all Android 13 ROMs)",
+        addToggleRow(voiceCard, "Always Use Foreground Voice Overlay", "Opens floating neon mic HUD (guaranteed on all Android 13+ ROMs)",
                 prefs.isVoiceForegroundMode(), t, v -> prefs.setVoiceForegroundMode(v));
         addToggleRow(voiceCard, "Prefer On-Device Offline Voice", "Request strictly local speech recognition when installed",
                 prefs.isVoiceOfflineOnly(), t, v -> prefs.setVoiceOfflineOnly(v));
@@ -257,6 +474,45 @@ public final class RedlineSettingsActivity extends Activity {
         LinearLayout.LayoutParams ifp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(44));
         ifp.bottomMargin = px(8);
         root.addView(importFontBtn, ifp);
+
+        // ◈ Dev bar font (ESC · TAB · CTRL · ALT · arrows), separate from the keys
+        addSectionHeader(root, ">_ DEV BAR FONT (ESC · TAB · CTRL ROW)", t);
+        String devSel = prefs.getDevBarFont();
+        String devName = prefs.getDevBarFontName();
+        LinearLayout devRow = new LinearLayout(this);
+        devRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] devOpts = {
+                {RedlineFonts.DEVBAR_KEYBOARD, "KEYBOARD"},
+                {RedlineFonts.DEVBAR_PIXEL, "PIXEL"},
+                {RedlineFonts.DEVBAR_CUSTOM, devName.isEmpty() ? "+ IMPORT" : devName.toUpperCase(java.util.Locale.US)}};
+        for (String[] o : devOpts) {
+            boolean on = o[0].equals(devSel);
+            Button b = makeActionButton((on ? "◉ " : "") + o[1],
+                    on ? t.actionKeyBg : t.specialKeyBg, on ? t.actionKeyText : t.primaryText,
+                    on ? t.accentPrimary : t.keyBorder);
+            b.setSingleLine(true);
+            b.setOnClickListener(v -> {
+                if (RedlineFonts.DEVBAR_CUSTOM.equals(o[0]) && prefs.getDevBarFontName().isEmpty()) {
+                    launchFontPicker(REQ_PICK_DEVBAR_FONT);
+                    return;
+                }
+                prefs.setDevBarFont(o[0]);
+                rebuildUiPreservingState();
+            });
+            LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(0, px(42), 1f);
+            bp.rightMargin = px(6);
+            devRow.addView(b, bp);
+        }
+        LinearLayout.LayoutParams drp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        drp.bottomMargin = px(6);
+        root.addView(devRow, drp);
+        if (!devName.isEmpty()) {
+            Button devImport = makeActionButton("IMPORT A DIFFERENT .TTF FOR THE >_ BAR", t.specialKeyBg, t.accentSecondary, t.accentSecondary);
+            devImport.setOnClickListener(v -> launchFontPicker(REQ_PICK_DEVBAR_FONT));
+            LinearLayout.LayoutParams dip = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, px(40));
+            dip.bottomMargin = px(8);
+            root.addView(devImport, dip);
+        }
 
         LinearLayout fontTuneCard = makeCardContainer(t);
         addSliderRow(fontTuneCard, "Key Font Size", prefs.getFontScalePct(), 80, 135, "%", t,
@@ -322,14 +578,19 @@ public final class RedlineSettingsActivity extends Activity {
         addRow.setPadding(0, 0, 0, px(10));
 
         EditText snipInput = new EditText(this);
-        snipInput.setHint("Add snippet (e.g. ssh root@...)");
-        snipInput.setHintTextColor(0xFF626578);
+        snipInput.setHint("Snippet, or ;key text to expand on Space");
+        snipInput.setHintTextColor(0xFF8E93AB);
         snipInput.setTextColor(t.primaryText);
         snipInput.setTextSize(13.5f);
         snipInput.setSingleLine(true);
         snipInput.setTypeface(Typeface.MONOSPACE);
         snipInput.setPadding(px(10), px(8), px(10), px(8));
         snipInput.setBackground(makeCardBg(t.deckBg, t.keyBorder, 6));
+        if (!savedSnipDraft.isEmpty()) {
+            snipInput.setText(savedSnipDraft);
+            snipInput.setSelection(savedSnipDraft.length());
+        }
+        this.snipInputEdit = snipInput;
         LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         ip.rightMargin = px(8);
         addRow.addView(snipInput, ip);
@@ -337,11 +598,12 @@ public final class RedlineSettingsActivity extends Activity {
         Button addBtn = makeActionButton("+ ADD", t.actionKeyBg, t.actionKeyText, t.accentPrimary);
         addBtn.setOnClickListener(v -> {
             String txt = snipInput.getText().toString();
-            if (!txt.isEmpty()) {
+            if (!txt.trim().isEmpty()) {
                 List<String> list = prefs.getSnippets();
                 list.add(0, txt);
                 prefs.setSnippets(list);
                 snipInput.setText("");
+                savedSnipDraft = "";
                 renderSnippets();
             }
         });
@@ -355,6 +617,12 @@ public final class RedlineSettingsActivity extends Activity {
         renderSnippets();
 
         setContentView(scroll);
+        scroll.requestApplyInsets();
+        if (savedScrollY > 0) {
+            final int targetY = savedScrollY;
+            scroll.post(() -> scroll.scrollTo(0, targetY));
+        }
+
         updateImeStatus();
         updateMicButton();
     }
@@ -362,22 +630,27 @@ public final class RedlineSettingsActivity extends Activity {
     private void renderFontCards() {
         fontGrid.removeAllViews();
         RedlineTheme t = prefs.getTheme();
+        boolean hasCustom = RedlineFonts.hasCustomFont(this);
         String activeId = prefs.getFontId();
+        if (RedlineFonts.ID_CUSTOM.equals(activeId) && !hasCustom) {
+            activeId = RedlineFonts.ID_RAJDHANI;
+        }
         boolean bold = prefs.isBoldKeys();
 
         for (RedlineFonts.FontOption opt : RedlineFonts.BUILT_IN) {
             addFontCard(opt.id, opt.name, opt.subtitle, activeId.equals(opt.id),
-                    RedlineFonts.load(this, opt.id, bold), t);
+                    RedlineFonts.load(this, opt.id, bold), t, false);
         }
-        if (RedlineFonts.hasCustomFont(this)) {
+        if (hasCustom) {
             addFontCard(RedlineFonts.ID_CUSTOM, "CUSTOM: " + prefs.getCustomFontName(),
                     "Imported user .ttf / .otf font",
                     RedlineFonts.ID_CUSTOM.equals(activeId),
-                    RedlineFonts.load(this, RedlineFonts.ID_CUSTOM, bold), t);
+                    RedlineFonts.load(this, RedlineFonts.ID_CUSTOM, bold), t, true);
         }
     }
 
-    private void addFontCard(String id, String name, String subtitle, boolean selected, Typeface tf, RedlineTheme t) {
+    private void addFontCard(String id, String name, String subtitle, boolean selected,
+                             Typeface tf, RedlineTheme t, boolean removable) {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -406,7 +679,7 @@ public final class RedlineSettingsActivity extends Activity {
 
         TextView subTv = new TextView(this);
         subTv.setText(subtitle);
-        subTv.setTextColor(0xFF8A8EA6);
+        subTv.setTextColor(0xFF9EA3B8);
         subTv.setTextSize(11f);
         texts.addView(subTv);
 
@@ -416,12 +689,30 @@ public final class RedlineSettingsActivity extends Activity {
         badge.setText(selected ? "ACTIVE" : "USE");
         badge.setTextColor(selected ? t.accentPrimary : t.hintText);
         badge.setTextSize(11f);
-        badge.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        badge.setTypeface(MONO_BOLD);
         row.addView(badge);
+
+        if (removable) {
+            TextView del = new TextView(this);
+            del.setText("✕");
+            del.setTextColor(t.accentPrimary);
+            del.setTextSize(14f);
+            del.setGravity(Gravity.CENTER);
+            del.setPadding(px(12), px(6), px(4), px(6));
+            del.setOnClickListener(v -> {
+                RedlineFonts.deleteCustomFont(this);
+                if (RedlineFonts.ID_CUSTOM.equals(prefs.getFontId())) {
+                    prefs.setFontId(RedlineFonts.ID_RAJDHANI);
+                }
+                Toast.makeText(this, "Custom font removed.", Toast.LENGTH_SHORT).show();
+                rebuildUiPreservingState();
+            });
+            row.addView(del);
+        }
 
         row.setOnClickListener(v -> {
             prefs.setFontId(id);
-            buildUi();
+            rebuildUiPreservingState();
         });
 
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -457,7 +748,7 @@ public final class RedlineSettingsActivity extends Activity {
             name.setText(item.name);
             name.setTextColor(item.primaryText);
             name.setTextSize(13.5f);
-            name.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+            name.setTypeface(MONO_BOLD);
             texts.addView(name);
 
             TextView desc = new TextView(this);
@@ -472,12 +763,12 @@ public final class RedlineSettingsActivity extends Activity {
             tag.setText(selected ? "ACTIVE" : "SELECT");
             tag.setTextColor(selected ? item.accentPrimary : item.hintText);
             tag.setTextSize(11f);
-            tag.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+            tag.setTypeface(MONO_BOLD);
             row.addView(tag);
 
             row.setOnClickListener(v -> {
                 prefs.setThemeId(item.id);
-                buildUi();
+                rebuildUiPreservingState();
             });
 
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -491,6 +782,16 @@ public final class RedlineSettingsActivity extends Activity {
         snippetContainer.removeAllViews();
         RedlineTheme t = prefs.getTheme();
         List<String> list = prefs.getSnippets();
+        if (list.isEmpty()) {
+            Button resetBtn = makeActionButton("RESTORE DEFAULT SNIPPETS", t.specialKeyBg, t.hintText, t.keyBorder);
+            resetBtn.setOnClickListener(v -> {
+                prefs.resetDefaultSnippets();
+                renderSnippets();
+            });
+            snippetContainer.addView(resetBtn, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, px(38)));
+            return;
+        }
         for (int i = 0; i < list.size(); i++) {
             final int idx = i;
             String s = list.get(i);
@@ -498,7 +799,7 @@ public final class RedlineSettingsActivity extends Activity {
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(px(10), px(7), px(8), px(7));
+            row.setPadding(px(10), px(4), px(4), px(4));
             row.setBackground(makeCardBg(t.deckBg, t.keyBorder, 6));
 
             TextView tv = new TextView(this);
@@ -512,7 +813,10 @@ public final class RedlineSettingsActivity extends Activity {
             del.setText("✕");
             del.setTextColor(t.accentPrimary);
             del.setTextSize(14f);
-            del.setPadding(px(10), px(2), px(6), px(2));
+            del.setGravity(Gravity.CENTER);
+            del.setMinWidth(px(36));
+            del.setMinHeight(px(36));
+            del.setPadding(px(10), px(6), px(10), px(6));
             del.setOnClickListener(v -> {
                 List<String> updated = prefs.getSnippets();
                 if (idx >= 0 && idx < updated.size()) {
@@ -545,26 +849,46 @@ public final class RedlineSettingsActivity extends Activity {
         }
     }
 
-    private void updateImeStatus() {
-        if (statusBadge == null) return;
-        RedlineTheme t = prefs.getTheme();
-        boolean enabled = false;
-        boolean selected = false;
+    private boolean isImeEnabled() {
         try {
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) {
-                for (InputMethodInfo info : imm.getEnabledInputMethodList()) {
-                    if (getPackageName().equals(info.getPackageName())) {
-                        enabled = true;
-                        break;
+                List<InputMethodInfo> list = imm.getEnabledInputMethodList();
+                if (list != null) {
+                    String pkg = getPackageName();
+                    String svc = RedlineImeService.class.getName();
+                    for (InputMethodInfo info : list) {
+                        if (info != null && pkg.equals(info.getPackageName())
+                                && (info.getServiceName() == null || svc.equals(info.getServiceName()))) {
+                            return true;
+                        }
                     }
                 }
             }
-            String def = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
-            if (def != null && def.startsWith(getPackageName() + "/")) {
-                selected = true;
-            }
         } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private boolean isImeSelected() {
+        try {
+            String def = Settings.Secure.getString(getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+            if (def == null || def.isEmpty()) return false;
+            ComponentName cn = ComponentName.unflattenFromString(def);
+            if (cn != null) {
+                return getPackageName().equals(cn.getPackageName())
+                        && RedlineImeService.class.getName().equals(cn.getClassName());
+            }
+            return def.startsWith(getPackageName() + "/");
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void updateImeStatus() {
+        if (statusBadge == null) return;
+        RedlineTheme t = prefs.getTheme();
+        boolean enabled = isImeEnabled();
+        boolean selected = isImeSelected();
 
         if (selected) {
             statusBadge.setText("● ACTIVE");
@@ -586,7 +910,7 @@ public final class RedlineSettingsActivity extends Activity {
         tv.setText(text);
         tv.setTextColor(t.accentPrimary);
         tv.setTextSize(11.5f);
-        tv.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        tv.setTypeface(MONO_BOLD);
         tv.setPadding(px(2), px(14), 0, px(7));
         parent.addView(tv);
     }
@@ -604,6 +928,8 @@ public final class RedlineSettingsActivity extends Activity {
 
     private void addSliderRow(LinearLayout parent, String label, int current, int min, int max,
                               String unit, RedlineTheme t, IntConsumer onChange) {
+        int clamped = Math.max(min, Math.min(max, current));
+
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
         row.setPadding(0, px(4), 0, px(8));
@@ -617,16 +943,19 @@ public final class RedlineSettingsActivity extends Activity {
         top.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView valTv = new TextView(this);
-        valTv.setText(current + unit);
+        valTv.setText(clamped + unit);
         valTv.setTextColor(t.accentSecondary);
         valTv.setTextSize(13f);
-        valTv.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        valTv.setTypeface(MONO_BOLD);
         top.addView(valTv);
         row.addView(top);
 
         SeekBar bar = new SeekBar(this);
         bar.setMax(max - min);
-        bar.setProgress(current - min);
+        bar.setProgress(clamped - min);
+        bar.setThumbTintList(ColorStateList.valueOf(t.accentPrimary));
+        bar.setProgressTintList(ColorStateList.valueOf(t.accentPrimary));
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(t.keyBorder));
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
@@ -658,7 +987,7 @@ public final class RedlineSettingsActivity extends Activity {
 
         TextView sub = new TextView(this);
         sub.setText(subtitle);
-        sub.setTextColor(0xFF84889E);
+        sub.setTextColor(0xFF9EA3B8);
         sub.setTextSize(11.5f);
         texts.addView(sub);
 
@@ -666,6 +995,15 @@ public final class RedlineSettingsActivity extends Activity {
 
         Switch sw = new Switch(this);
         sw.setChecked(checked);
+        int[][] states = new int[][]{
+                new int[]{android.R.attr.state_checked},
+                new int[]{}
+        };
+        sw.setThumbTintList(new ColorStateList(states, new int[]{t.accentPrimary, 0xFFB0B4C8}));
+        sw.setTrackTintList(new ColorStateList(states, new int[]{
+                RedlineTheme.withAlpha(t.accentPrimary, 120),
+                t.keyBorder
+        }));
         sw.setOnCheckedChangeListener((btn, isChecked) -> onChange.accept(isChecked));
         row.addView(sw);
 
@@ -678,7 +1016,7 @@ public final class RedlineSettingsActivity extends Activity {
         b.setText(label);
         b.setTextColor(fg);
         b.setTextSize(12f);
-        b.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+        b.setTypeface(MONO_BOLD);
         b.setBackground(makeCardBg(bg, stroke, 7));
         b.setAllCaps(false);
         return b;

@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/apotheon369-lang/redline-keyboard/releases/latest">
-    <img src="https://img.shields.io/badge/DOWNLOAD_APK-v2.4.0-FF1E42?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
+    <img src="https://img.shields.io/badge/DOWNLOAD_APK-v3.0.0-FF1E42?style=for-the-badge&logo=android&logoColor=white" alt="Download APK" />
   </a>
   <img src="https://img.shields.io/badge/PRICE-FREE_FOREVER-00E676?style=for-the-badge" alt="Free Forever" />
   <img src="https://img.shields.io/badge/ADS_%26_TRACKERS-ZERO-00F0FF?style=for-the-badge" alt="Zero Ads" />
@@ -56,6 +56,14 @@ Built directly on Android's hardware-accelerated `Canvas` without slow software 
 - **6-channel geometric decoder** ([SwipeDecoder.java](src/dev/redline/keyboard/SwipeDecoder.java)): 28-point Location + Scale-Invariant Shape + **Exact Monotonic DP Letter Alignment** + Inflection-Corner Coverage + Path-Length Ratio + Log-Frequency & User-Learned Boost.
 - **3-layer Neon Plasma Ribbon Trail** with fingertip spark ring.
 - Automatic trailing space after every swiped word (auto-absorbed before punctuation like `.` `,` `!` `?`), top-3 tap-to-swap chips, and **1-tap `⌫` whole-word undo**.
+
+### ◐ Privacy Core (v3.0)
+- **Real incognito:** fields that ask for no personalized learning (Chrome incognito tabs, private apps) and password fields learn **nothing** — no words, no word pairs, nothing saved. Copies made there never enter clipboard history, not even later. The ⚙ button turns into a lit **◐** while it's on.
+- **◐ Incognito Always** switch in Settings for full-time private typing.
+- **Sensitive clips self-destruct:** one-time codes (4–8 digits) and password/API-key-looking text leave clipboard history after **90 seconds** unless you pin them `★`.
+
+### ⚡ Text Shortcuts (v3.0)
+- Any snippet written as `;key text` expands when you type `;key` + **Space** (`;sig` → your signature, `;shrug` → ¯\\_(ツ)_/¯). **⌫** right after restores `;key`. Plain snippets still work from the ⚡ drawer.
 
 ### 🧠 Offline AI Autocorrect & Next-Word Assumption
 - **QWERTY-Proximity Typo Correction** ([WordEngine.java](src/dev/redline/keyboard/WordEngine.java)): fixes adjacent-key misses (`tge`→`the`, `swpie`→`swipe`, `neob`→`neon`), transpositions (`keybaord`→`keyboard`), and contractions (`im`→`I'm`, `dont`→`don't`) on Space — with **1-tap `⌫` revert** if you meant the raw spelling.

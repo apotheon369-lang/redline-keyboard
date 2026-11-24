@@ -2,20 +2,25 @@ package dev.redline.keyboard;
 
 import android.content.Context;
 import android.graphics.Canvas;
+import android.graphics.Insets;
 import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.DisplayCutout;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.WindowInsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Redline Keyboard v2.0 Hardware-Accelerated Neon Canvas View.
@@ -69,6 +74,7 @@ public final class RedlineKeyboardView extends View {
 
     private static final int MAX_SWIPE_PTS = 256;
     private static final long AFTERGLOW_MS = 160L;
+    private static final int MAX_GLOW_SLOTS = 4;
 
     private final float dp;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -78,6 +84,7 @@ public final class RedlineKeyboardView extends View {
     private RedlineTheme theme = RedlineTheme.REDLINE_CRIMSON;
     private Typeface keyTypeface = Typeface.SANS_SERIF;
     private Typeface uiTypeface = Typeface.MONOSPACE;
+    private Typeface devBarTypeface = null;   // optional separate font for the ESC/TAB/CTRL bar
     private float fontScale = 1.05f;
     private boolean boldKeys = true;
     private float neonFactor = 0.82f; // 0..1
@@ -90,7 +97,20 @@ public final class RedlineKeyboardView extends View {
     private boolean showKeyPopup = true;
     private boolean suggestionsEnabled = true;
     private boolean passwordMode = false;
+    private boolean incognito = false;   // ◐ shown on the settings button while nothing is learned
+
+    public void setIncognito(boolean on) {
+        if (incognito == on) return;
+        incognito = on;
+        layoutToolbar(getWidth());
+        invalidate();
+    }
     private boolean isUrlOrEmail = false;
+
+    // Edge-to-edge WindowInsets (Android 14/15 gesture pill, nav bar, landscape cutouts)
+    private int systemNavBottomPx = 0;
+    private int systemLeftInsetPx = 0;
+    private int systemRightInsetPx = 0;
 
     // Live IME state
     private KeyboardLayouts.Layer currentLayer = KeyboardLayouts.Layer.ALPHA;
@@ -122,6 +142,13 @@ public final class RedlineKeyboardView extends View {
     private float approxKeyWidth = 36f;
     private LinearGradient horizonBleedShader = null;
 
+    // Cached key center geometry for SwipeDecoder (avoids redundant background rebuilds)
+    private final float[] cachedCentersX = new float[26];
+    private final float[] cachedCentersY = new float[26];
+    private float cachedKeyWidth = 0f;
+    private boolean hasCachedKeyGeometry = false;
+    private boolean geometrySentToListener = false;
+
     // Panel geometry & scrolling
     private final List<PanelItem> panelItems = new ArrayList<>();
     private final List<ToolbarBtn> panelTabs = new ArrayList<>();
@@ -134,19 +161,26 @@ public final class RedlineKeyboardView extends View {
     private float panelTouchDownY = 0f;
     private float panelLastY = 0f;
     private boolean panelDragging = false;
+    private boolean panelTouchActive = false;
+    private int panelPointerId = -1;
     private PanelItem panelPressedItem = null;
     private boolean panelLongPressTriggered = false;
 
     // Active touch tracking
     private int activePointerId = -1;
+    private int chordShiftPointerId = -1;
+    private boolean chordShiftUsed = false;
     private KeySpec pressedKey = null;
     private float downX, downY;
+    private float lastMoveX;
     private float lastTrackX;
     private boolean spaceTrackpadActive = false;
     private boolean deleteSwipeActive = false;
     private boolean swipeUpTriggered = false;
     private boolean longPressActive = false;
     private int popupSelectedIndex = 0;
+    private float popupAnchorX = 0f;
+    private boolean popupSlid = false;
     private final RectF popupStripRect = new RectF();
     private long lastShiftTapMs = 0L;
 
@@ -157,18 +191,21 @@ public final class RedlineKeyboardView extends View {
     private int swipeCount = 0;
     private float swipeTotalDist = 0f;
     private int swipeShiftSnapshot = SHIFT_OFF;
+    private KeySpec swipeSecondLetter = null;
+    private boolean swipeVisitedThirdLetter = false;
     private final Path swipePath = new Path();
     private long swipeFadeEndMs = 0L;
 
-    // Neon afterglow on recently tapped key
-    private KeySpec glowKey = null;
-    private long glowEndMs = 0L;
+    // Multi-slot neon afterglow ring buffer on recently tapped keys (zero allocation)
+    private final KeySpec[] glowKeys = new KeySpec[MAX_GLOW_SLOTS];
+    private final long[] glowEnds = new long[MAX_GLOW_SLOTS];
+    private int glowCursor = 0;
 
     // Repeating key (Backspace, Arrows)
     private boolean repeating = false;
     private int repeatCount = 0;
 
-    // Reusable Paints & RectF
+    // Reusable Paints & RectFs (zero allocation in onDraw)
     private final Paint pDeck = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -178,11 +215,18 @@ public final class RedlineKeyboardView extends View {
     private final Paint pHint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint pSmall = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF tmpRect = new RectF();
+    private final RectF previewRect = new RectF();
+    private final RectF popupCellRect = new RectF();
+    private final RectF bannerRect = new RectF();
 
     private final Runnable repeatRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!repeating || pressedKey == null || deleteSwipeActive) return;
+            if (!repeating || pressedKey == null || deleteSwipeActive
+                    || !isAttachedToWindow() || getWindowVisibility() != VISIBLE) {
+                repeating = false;
+                return;
+            }
             if (listener != null) {
                 if (pressedKey.code == KeySpec.CODE_DELETE) {
                     if (repeatCount > 12) listener.onDeleteWord();
@@ -199,7 +243,10 @@ public final class RedlineKeyboardView extends View {
     };
 
     private final Runnable longPressRunnable = () -> {
-        if (pressedKey == null || swipeGlideActive) return;
+        if (pressedKey == null || swipeGlideActive || spaceTrackpadActive || deleteSwipeActive
+                || !isAttachedToWindow()) {
+            return;
+        }
         if (pressedKey.repeatable) {
             repeating = true;
             repeatCount = 0;
@@ -211,7 +258,7 @@ public final class RedlineKeyboardView extends View {
                 listener.onHaptic(false);
                 listener.onSwitchIme();
             }
-            pressedKey = null;
+            resetTouchState();
             invalidate();
             return;
         }
@@ -220,13 +267,16 @@ public final class RedlineKeyboardView extends View {
                 listener.onHaptic(false);
                 listener.onLayerSwitch(KeyboardLayouts.Layer.NUMPAD);
             }
-            pressedKey = null;
+            resetTouchState();
             invalidate();
             return;
         }
         if (pressedKey.popups != null && pressedKey.popups.length > 0) {
             longPressActive = true;
             popupSelectedIndex = 0;
+            popupAnchorX = lastMoveX;
+            popupSlid = false;
+            computePopupStripRect(pressedKey);
             if (listener != null) listener.onHaptic(true);
             invalidate();
         }
@@ -235,9 +285,11 @@ public final class RedlineKeyboardView extends View {
     private final Runnable panelLongPressRunnable = () -> {
         if (panelMode == PanelMode.CLIPBOARD && panelPressedItem != null && !panelDragging) {
             panelLongPressTriggered = true;
+            String val = panelPressedItem.value;
+            panelPressedItem = null;
             if (listener != null) {
                 listener.onHaptic(false);
-                listener.onToggleClipPin(panelPressedItem.value);
+                listener.onToggleClipPin(val);
             }
             rebuildPanelItems();
             invalidate();
@@ -252,7 +304,7 @@ public final class RedlineKeyboardView extends View {
     private final Runnable voiceAnimRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!voiceListening) return;
+            if (!voiceListening || !isAttachedToWindow() || getWindowVisibility() != VISIBLE) return;
             long t = SystemClock.uptimeMillis();
             for (int i = 0; i < voiceBars.length; i++) {
                 float phase = (float) Math.sin(t * 0.012 + i * 0.65);
@@ -260,7 +312,7 @@ public final class RedlineKeyboardView extends View {
                 float want = Math.max(0.12f, Math.min(1f, (0.22f + targetRms * 0.85f) * (0.55f + 0.45f * phase) * env + 0.12f));
                 voiceBars[i] += (want - voiceBars[i]) * 0.45f;
             }
-            invalidate(0, 0, getWidth(), (int) toolbarRect.bottom + 2);
+            invalidate();
             handler.postDelayed(this, 33L);
         }
     };
@@ -286,7 +338,88 @@ public final class RedlineKeyboardView extends View {
     }
 
     public void setListener(Listener listener) {
+        boolean changed = (this.listener != listener);
         this.listener = listener;
+        if (changed) {
+            geometrySentToListener = false;
+            if (listener != null && hasCachedKeyGeometry) {
+                geometrySentToListener = true;
+                listener.onKeyGeometryChanged(cachedCentersX, cachedCentersY, cachedKeyWidth);
+            }
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        cancelAllActivity();
+        handler.removeCallbacks(voiceAnimRunnable);
+        handler.removeCallbacks(clearBannerRunnable);
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE) {
+            cancelAllActivity();
+            handler.removeCallbacks(voiceAnimRunnable);
+        } else if (voiceListening) {
+            handler.removeCallbacks(voiceAnimRunnable);
+            handler.post(voiceAnimRunnable);
+        }
+    }
+
+    @Override
+    public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        if (insets != null) {
+            int maxBot = Math.round(64f * dp);
+            int maxSide = Math.round(48f * dp);
+            int newBottom;
+            int newLeft;
+            int newRight;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets nav = insets.getInsets(WindowInsets.Type.navigationBars());
+                Insets cut = insets.getInsets(WindowInsets.Type.displayCutout());
+                newBottom = Math.min(maxBot, Math.max(0, nav.bottom));
+                newLeft = Math.min(maxSide, Math.max(0, Math.max(nav.left, cut.left)));
+                newRight = Math.min(maxSide, Math.max(0, Math.max(nav.right, cut.right)));
+            } else {
+                newBottom = Math.min(maxBot, Math.max(0, insets.getSystemWindowInsetBottom()));
+                newLeft = Math.min(maxSide, Math.max(0, insets.getSystemWindowInsetLeft()));
+                newRight = Math.min(maxSide, Math.max(0, insets.getSystemWindowInsetRight()));
+                if (Build.VERSION.SDK_INT >= 28) {
+                    DisplayCutout dc = insets.getDisplayCutout();
+                    if (dc != null) {
+                        newLeft = Math.min(maxSide, Math.max(newLeft, dc.getSafeInsetLeft()));
+                        newRight = Math.min(maxSide, Math.max(newRight, dc.getSafeInsetRight()));
+                    }
+                }
+            }
+            if (newBottom != systemNavBottomPx || newLeft != systemLeftInsetPx || newRight != systemRightInsetPx) {
+                systemNavBottomPx = newBottom;
+                systemLeftInsetPx = newLeft;
+                systemRightInsetPx = newRight;
+                requestLayout();
+                if (getWidth() > 0 && getHeight() > 0) {
+                    computeKeyBounds(getWidth(), getHeight());
+                    invalidate();
+                }
+            }
+        }
+        return super.onApplyWindowInsets(insets);
+    }
+
+    private void cancelAllActivity() {
+        cancelTimers();
+        handler.removeCallbacks(panelLongPressRunnable);
+        swipeGlideActive = false;
+        swipeCount = 0;
+        swipeFadeEndMs = 0L;
+        chordShiftPointerId = -1;
+        chordShiftUsed = false;
+        resetTouchState();
+        resetPanelTouchState();
+        clearAfterglows();
     }
 
     public void applyPrefs(RedlinePrefs prefs) {
@@ -306,6 +439,7 @@ public final class RedlineKeyboardView extends View {
         this.keyTypeface = RedlineFonts.load(getContext(), prefs.getFontId(), boldKeys);
         this.uiTypeface = RedlineFonts.load(getContext(), prefs.getFontId(), true);
         pSmall.setTypeface(uiTypeface);
+        this.devBarTypeface = RedlineFonts.loadDevBar(getContext(), prefs.getDevBarFont());
         rebuildHorizonShader();
 
         rebuildKeyRows();
@@ -325,11 +459,12 @@ public final class RedlineKeyboardView extends View {
     public void setEditorContext(boolean passwordMode, boolean isUrlOrEmail,
                                  String actionLabel, boolean devBarVisible,
                                  KeyboardLayouts.Layer initialLayer) {
+        cancelAllActivity();
         this.passwordMode = passwordMode;
         this.isUrlOrEmail = isUrlOrEmail;
         this.actionLabel = actionLabel != null ? actionLabel : "↵";
         this.devBarVisible = devBarVisible;
-        this.currentLayer = initialLayer;
+        this.currentLayer = initialLayer != null ? initialLayer : KeyboardLayouts.Layer.ALPHA;
         this.panelMode = PanelMode.NONE;
         rebuildKeyRows();
         requestLayout();
@@ -337,10 +472,10 @@ public final class RedlineKeyboardView extends View {
     }
 
     public void setLayer(KeyboardLayouts.Layer layer) {
-        this.currentLayer = layer;
+        cancelAllActivity();
+        this.currentLayer = layer != null ? layer : KeyboardLayouts.Layer.ALPHA;
         this.panelMode = PanelMode.NONE;
         rebuildKeyRows();
-        computeKeyBounds(getWidth(), getHeight());
         invalidate();
     }
 
@@ -391,7 +526,7 @@ public final class RedlineKeyboardView extends View {
 
     public void setVoicePartial(String partial) {
         this.voicePartialText = partial != null ? partial : "";
-        invalidate(0, 0, getWidth(), (int) toolbarRect.bottom + 2);
+        invalidate();
     }
 
     public void showTransientBanner(String msg) {
@@ -419,10 +554,20 @@ public final class RedlineKeyboardView extends View {
         int w = MeasureSpec.getSize(widthMeasureSpec);
         float scale = heightPct / 100f;
         float toolbarH = 44f * dp;
-        int rowCount = (currentLayer == KeyboardLayouts.Layer.ALPHA && numberRow) ? 5 : 4;
+        // Keep keyboard height consistent across ALPHA/SYM1/SYM2/NUMPAD so switching layers never jumps or squashes rows
+        int rowCount = numberRow ? 5 : 4;
         float baseRowH = (rowCount == 5 ? 49f : 55f) * dp * scale;
-        float padBottom = 8f * dp;
-        setMeasuredDimension(w, Math.round(toolbarH + rowCount * baseRowH + padBottom));
+        float padBottom = 10f * dp + systemNavBottomPx;
+        int desiredH = Math.round(toolbarH + rowCount * baseRowH + padBottom);
+        int hMode = MeasureSpec.getMode(heightMeasureSpec);
+        int hSize = MeasureSpec.getSize(heightMeasureSpec);
+        int finalH = desiredH;
+        if (hMode == MeasureSpec.EXACTLY) {
+            finalH = hSize;
+        } else if (hMode == MeasureSpec.AT_MOST && hSize > 0) {
+            finalH = Math.min(desiredH, hSize);
+        }
+        setMeasuredDimension(w, finalH);
     }
 
     @Override
@@ -435,8 +580,13 @@ public final class RedlineKeyboardView extends View {
     private void computeKeyBounds(int w, int h) {
         if (w <= 0 || h <= 0) return;
         float toolbarH = 44f * dp;
-        toolbarRect.set(0, 0, w, toolbarH);
-        keyAreaRect.set(0, toolbarH, w, h - 6f * dp);
+        float leftEdge = systemLeftInsetPx;
+        float rightEdge = w - systemRightInsetPx;
+        float innerW = Math.max(1f, rightEdge - leftEdge);
+        float bottomReserve = 10f * dp + systemNavBottomPx;
+
+        toolbarRect.set(leftEdge, 0, rightEdge, toolbarH);
+        keyAreaRect.set(leftEdge, toolbarH, rightEdge, Math.max(toolbarH + 1f, h - bottomReserve));
 
         layoutToolbar(w);
 
@@ -459,15 +609,18 @@ public final class RedlineKeyboardView extends View {
             List<KeySpec> row = rows.get(r);
             float totalWeight = 0f;
             for (KeySpec k : row) totalWeight += k.weight;
+            if (totalWeight <= 0f) continue;
 
             float rowInset = sideMargin;
             if (currentLayer == KeyboardLayouts.Layer.ALPHA && row.size() == 9 && !row.get(0).special) {
-                rowInset = w * 0.048f;
+                rowInset = innerW * 0.048f;
             }
-            float usableW = w - rowInset * 2f;
+            float usableW = Math.max(1f, innerW - rowInset * 2f);
             float top = keyAreaRect.top + r * rowH;
             float bottom = top + rowH;
-            float curX = rowInset;
+            // Extend bottom row hit target slightly into bottom breathing padding (never into system nav bar inset)
+            float hitBottom = (r == numRows - 1) ? Math.min(h - systemNavBottomPx, bottom + 8f * dp) : bottom;
+            float curX = leftEdge + rowInset;
 
             for (int i = 0; i < row.size(); i++) {
                 KeySpec k = row.get(i);
@@ -475,9 +628,9 @@ public final class RedlineKeyboardView extends View {
                 float left = curX;
                 float right = curX + kw;
 
-                float hitLeft = (i == 0) ? 0f : left;
-                float hitRight = (i == row.size() - 1) ? w : right;
-                k.bounds.set(hitLeft, top, hitRight, bottom);
+                float hitLeft = (i == 0) ? leftEdge : left;
+                float hitRight = (i == row.size() - 1) ? rightEdge : right;
+                k.bounds.set(hitLeft, top, hitRight, hitBottom);
                 k.drawRect.set(left + hPad, top + vPad, right - hPad, bottom - vPad);
                 curX = right;
 
@@ -493,8 +646,26 @@ public final class RedlineKeyboardView extends View {
 
         if (hasAllLetters && letterCount == 26) {
             approxKeyWidth = sumLetterW / 26f;
-            if (listener != null) {
-                listener.onKeyGeometryChanged(centersX, centersY, approxKeyWidth);
+            boolean changed = !hasCachedKeyGeometry || Math.abs(approxKeyWidth - cachedKeyWidth) > 0.25f;
+            if (!changed) {
+                for (int i = 0; i < 26; i++) {
+                    if (Math.abs(centersX[i] - cachedCentersX[i]) > 0.5f
+                            || Math.abs(centersY[i] - cachedCentersY[i]) > 0.5f) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (changed) {
+                System.arraycopy(centersX, 0, cachedCentersX, 0, 26);
+                System.arraycopy(centersY, 0, cachedCentersY, 0, 26);
+                cachedKeyWidth = approxKeyWidth;
+                hasCachedKeyGeometry = true;
+                geometrySentToListener = false;
+            }
+            if (listener != null && !geometrySentToListener) {
+                geometrySentToListener = true;
+                listener.onKeyGeometryChanged(cachedCentersX, cachedCentersY, cachedKeyWidth);
             }
         }
 
@@ -508,23 +679,28 @@ public final class RedlineKeyboardView extends View {
         suggestionChips.clear();
         if (w <= 0) return;
 
+        float leftEdge = toolbarRect.width() > 0 ? toolbarRect.left : systemLeftInsetPx;
+        float rightEdge = toolbarRect.width() > 0 ? toolbarRect.right : (w - systemRightInsetPx);
+        float innerW = rightEdge - leftEdge;
+        if (innerW <= 0f) return;
+
         float top = 5f * dp;
         float bottom = toolbarRect.bottom - 3.5f * dp;
         float pad = 4f * dp;
 
         if (voiceListening) {
-            voiceStopRect.set(pad, top, pad + 68f * dp, bottom);
+            voiceStopRect.set(leftEdge + pad, top, leftEdge + pad + 68f * dp, bottom);
             return;
         }
 
         if (devBarVisible) {
             float closeW = 30f * dp;
             float micW = 30f * dp;
-            toolbarButtons.add(new ToolbarBtn("DEV_TOGGLE", "×", new RectF(pad, top, pad + closeW, bottom), true));
-            toolbarButtons.add(new ToolbarBtn("VOICE", "🎙", new RectF(w - pad - micW, top, w - pad, bottom), false));
+            toolbarButtons.add(new ToolbarBtn("DEV_TOGGLE", "×", new RectF(leftEdge + pad, top, leftEdge + pad + closeW, bottom), true));
+            toolbarButtons.add(new ToolbarBtn("VOICE", "🎙", new RectF(rightEdge - pad - micW, top, rightEdge - pad, bottom), false));
 
-            float startX = pad + closeW + 3f * dp;
-            float usableW = (w - pad - micW - 3f * dp) - startX;
+            float startX = leftEdge + pad + closeW + 3f * dp;
+            float usableW = (rightEdge - pad - micW - 3f * dp) - startX;
             float totalW = 0f;
             for (KeySpec k : devBarKeys) totalW += k.weight;
             float curX = startX;
@@ -537,24 +713,27 @@ public final class RedlineKeyboardView extends View {
             return;
         }
 
-        // Normal strip: Left [>_] [CLP]  |  Center [Suggestions / Paste]  |  Right [🎙] [⚡] [☺] [⚙]
-        float btnW = 34f * dp;
-        float xL = pad;
-        toolbarButtons.add(new ToolbarBtn("DEV_TOGGLE", ">_", new RectF(xL, top, xL + btnW, bottom), false));
-        xL += btnW + 3f * dp;
-        toolbarButtons.add(new ToolbarBtn("CLIP", "CLP", new RectF(xL, top, xL + btnW, bottom), panelMode == PanelMode.CLIPBOARD));
-        xL += btnW + 4f * dp;
+        // Normal strip: Left [>_] [CLP]  |  Center [Suggestions / Paste]  |  Right [🎙] [⚡] [☠] [⚙]
+        boolean compact = innerW < 390f * dp;
+        float btnW = (compact ? 30f : 34f) * dp;
+        float smW = (compact ? 28f : 30f) * dp;
+        float gap = (compact ? 2.5f : 3f) * dp;
 
-        float xR = w - pad;
-        float smW = 30f * dp;
-        toolbarButtons.add(new ToolbarBtn("SETTINGS", "⚙", new RectF(xR - smW, top, xR, bottom), false));
-        xR -= smW + 3f * dp;
+        float xL = leftEdge + pad;
+        toolbarButtons.add(new ToolbarBtn("DEV_TOGGLE", ">_", new RectF(xL, top, xL + btnW, bottom), false));
+        xL += btnW + gap;
+        toolbarButtons.add(new ToolbarBtn("CLIP", "CLP", new RectF(xL, top, xL + btnW, bottom), panelMode == PanelMode.CLIPBOARD));
+        xL += btnW + 3.5f * dp;
+
+        float xR = rightEdge - pad;
+        toolbarButtons.add(new ToolbarBtn("SETTINGS", incognito ? "◐" : "⚙", new RectF(xR - smW, top, xR, bottom), incognito));
+        xR -= smW + gap;
         toolbarButtons.add(new ToolbarBtn("EMOJI", "☠", new RectF(xR - smW, top, xR, bottom), panelMode == PanelMode.EMOJI));
-        xR -= smW + 3f * dp;
+        xR -= smW + gap;
         toolbarButtons.add(new ToolbarBtn("SNIPPETS", "⚡", new RectF(xR - smW, top, xR, bottom), panelMode == PanelMode.SNIPPETS));
-        xR -= smW + 3f * dp;
+        xR -= smW + gap;
         toolbarButtons.add(new ToolbarBtn("VOICE", "🎙", new RectF(xR - btnW, top, xR, bottom), false));
-        xR -= btnW + 4f * dp;
+        xR -= btnW + 3.5f * dp;
 
         float midW = xR - xL;
         if (midW < 36f * dp) return;
@@ -564,18 +743,22 @@ public final class RedlineKeyboardView extends View {
             float chipW = (midW - (n - 1) * 3.5f * dp) / n;
             for (int i = 0; i < n; i++) {
                 float cl = xL + i * (chipW + 3.5f * dp);
-                suggestionChips.add(new SuggestionChip(suggestions.get(i), false,
+                String raw = suggestions.get(i);
+                String disp = raw.length() > 20 ? raw.substring(0, 19) + "…" : raw;
+                suggestionChips.add(new SuggestionChip(raw, disp, false,
                         new RectF(cl, top, cl + chipW, bottom)));
             }
         } else if (!passwordMode && quickPastePreview != null && !quickPastePreview.isEmpty()) {
             String preview = quickPastePreview.replace('\n', ' ').trim();
             if (preview.length() > 18) preview = preview.substring(0, 17) + "…";
-            suggestionChips.add(new SuggestionChip("⎘ " + preview, true,
+            String disp = "⎘ " + preview;
+            suggestionChips.add(new SuggestionChip(quickPastePreview, disp, true,
                     new RectF(xL, top, xR, bottom)));
         }
     }
 
     private void openPanel(PanelMode mode) {
+        cancelAllActivity();
         if (this.panelMode == mode) {
             this.panelMode = PanelMode.NONE;
         } else {
@@ -592,11 +775,13 @@ public final class RedlineKeyboardView extends View {
         panelTabs.clear();
         if (panelMode == PanelMode.NONE || keyAreaRect.width() <= 0) return;
 
+        float leftEdge = keyAreaRect.left;
+        float rightEdge = keyAreaRect.right;
         float w = keyAreaRect.width();
         float headerH = 36f * dp;
-        panelHeaderRect.set(0, keyAreaRect.top, w, keyAreaRect.top + headerH);
-        panelCloseBtn.set(w - 56f * dp, keyAreaRect.top + 3f * dp, w - 5f * dp, keyAreaRect.top + headerH - 3f * dp);
-        panelClearBtn.set(w - 122f * dp, keyAreaRect.top + 3f * dp, w - 62f * dp, keyAreaRect.top + headerH - 3f * dp);
+        panelHeaderRect.set(leftEdge, keyAreaRect.top, rightEdge, keyAreaRect.top + headerH);
+        panelCloseBtn.set(rightEdge - 56f * dp, keyAreaRect.top + 3f * dp, rightEdge - 5f * dp, keyAreaRect.top + headerH - 3f * dp);
+        panelClearBtn.set(rightEdge - 122f * dp, keyAreaRect.top + 3f * dp, rightEdge - 62f * dp, keyAreaRect.top + headerH - 3f * dp);
 
         float contentTop = panelHeaderRect.bottom + 4f * dp;
         float pad = 6f * dp;
@@ -604,7 +789,7 @@ public final class RedlineKeyboardView extends View {
         if (panelMode == PanelMode.EMOJI) {
             // Layout 5 neon category tabs across panel header left of KEYS button
             int tabCount = KeyboardLayouts.GLYPH_TAB_LABELS.length;
-            float tabsLeft = 5f * dp;
+            float tabsLeft = leftEdge + 5f * dp;
             float tabsRight = panelCloseBtn.left - 5f * dp;
             float gap = 3f * dp;
             float tabW = (tabsRight - tabsLeft - (tabCount - 1) * gap) / tabCount;
@@ -625,7 +810,7 @@ public final class RedlineKeyboardView extends View {
                 String g = page[i];
                 int r = i / cols;
                 int c = i % cols;
-                float l = pad + c * cellW;
+                float l = leftEdge + pad + c * cellW;
                 float t = contentTop + r * cellH;
                 panelItems.add(new PanelItem(g, g, false,
                         new RectF(l + 2f * dp, t + 2f * dp, l + cellW - 2f * dp, t + cellH - 2f * dp)));
@@ -640,10 +825,12 @@ public final class RedlineKeyboardView extends View {
             for (int i = 0; i < snips.size(); i++) {
                 int r = i / cols;
                 int c = i % cols;
-                String s = snips.get(i);
-                String disp = s.replace("\n", "↵");
+                String raw = snips.get(i);
+                String trig = RedlinePrefs.snippetTrigger(raw);
+                String s = RedlinePrefs.snippetBody(raw);
+                String disp = (trig != null ? ";" + trig + " → " : "") + s.replace("\n", "↵");
                 if (disp.length() > 22) disp = disp.substring(0, 21) + "…";
-                float l = pad + c * cellW;
+                float l = leftEdge + pad + c * cellW;
                 float t = contentTop + r * cellH;
                 panelItems.add(new PanelItem(disp, s, false,
                         new RectF(l + 3f * dp, t + 3f * dp, l + cellW - 3f * dp, t + cellH - 3f * dp)));
@@ -660,7 +847,7 @@ public final class RedlineKeyboardView extends View {
                 if (disp.length() > 44) disp = disp.substring(0, 43) + "…";
                 float t = contentTop + i * itemH;
                 panelItems.add(new PanelItem((pinned ? "★ " : "") + disp, raw, pinned,
-                        new RectF(pad, t + 2.5f * dp, w - pad, t + itemH - 2.5f * dp)));
+                        new RectF(leftEdge + pad, t + 2.5f * dp, rightEdge - pad, t + itemH - 2.5f * dp)));
             }
             panelMaxScrollY = Math.max(0f, items.size() * itemH + 8f * dp - (keyAreaRect.bottom - contentTop));
         }
@@ -705,19 +892,30 @@ public final class RedlineKeyboardView extends View {
             return;
         }
 
-        // Compute afterglow factor (0..1)
-        float glowAlpha = 0f;
-        if (glowKey != null && now < glowEndMs && neonFactor > 0.05f) {
-            glowAlpha = (glowEndMs - now) / (float) AFTERGLOW_MS;
-            needsNextFrame = true;
+        // Prune expired afterglow slots; keep animating ONLY while at least one slot is live
+        boolean hasAnyGlow = false;
+        if (neonFactor > 0.05f) {
+            for (int i = 0; i < MAX_GLOW_SLOTS; i++) {
+                if (glowKeys[i] != null) {
+                    if (now < glowEnds[i]) {
+                        hasAnyGlow = true;
+                        needsNextFrame = true;
+                    } else {
+                        glowKeys[i] = null;
+                        glowEnds[i] = 0L;
+                    }
+                }
+            }
         } else {
-            glowKey = null;
+            clearAfterglows();
         }
 
         float radius = keyRadiusDp * dp;
-        for (List<KeySpec> row : rows) {
-            for (KeySpec key : row) {
-                float ag = (key == glowKey) ? glowAlpha : 0f;
+        for (int r = 0; r < rows.size(); r++) {
+            List<KeySpec> row = rows.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                KeySpec key = row.get(i);
+                float ag = hasAnyGlow ? getAfterglowAlpha(key, now) : 0f;
                 drawKey(c, key, radius, ag);
             }
         }
@@ -737,7 +935,7 @@ public final class RedlineKeyboardView extends View {
         if (pressedKey != null && !spaceTrackpadActive && !deleteSwipeActive && !swipeGlideActive) {
             if (longPressActive && pressedKey.popups != null && pressedKey.popups.length > 0) {
                 drawPopupStrip(c, pressedKey);
-            } else if (showKeyPopup && !passwordMode && !pressedKey.special) {
+            } else if (showKeyPopup && !passwordMode && (pressedKey.isPrintable() || swipeUpTriggered)) {
                 drawKeyPreview(c, pressedKey);
             }
         }
@@ -772,19 +970,58 @@ public final class RedlineKeyboardView extends View {
                 c.drawRoundRect(bx, cy - bh / 2f, bx + barW, cy + bh / 2f, 2f * dp, 2f * dp, pFill);
             }
 
-            // Streaming partial transcript or status
+            // Streaming partial transcript or status (clipped cleanly to toolbar right edge)
             float txtLeft = waveLeft + voiceBars.length * (barW + gap) + 10f * dp;
-            String msg = !voicePartialText.isEmpty() ? voicePartialText : voiceStatusText;
-            if (msg.length() > 26) msg = "…" + msg.substring(msg.length() - 25);
-            pSmall.setTextAlign(Paint.Align.LEFT);
-            pSmall.setColor(!voicePartialText.isEmpty() ? theme.primaryText : theme.accentSecondary);
-            pSmall.setTextSize(12f * dp);
-            c.drawText(msg, txtLeft, toolbarRect.centerY() - (pSmall.descent() + pSmall.ascent()) / 2f, pSmall);
-            pSmall.setTextAlign(Paint.Align.CENTER);
+            float txtRight = toolbarRect.right - 6f * dp;
+            if (txtRight > txtLeft + 16f * dp) {
+                String msg = !voicePartialText.isEmpty() ? voicePartialText : voiceStatusText;
+                pSmall.setTextAlign(Paint.Align.LEFT);
+                pSmall.setColor(!voicePartialText.isEmpty() ? theme.primaryText : theme.accentSecondary);
+                pSmall.setTextSize(12f * dp);
+                float availW = txtRight - txtLeft;
+                int startIdx = 0;
+                if (pSmall.measureText(msg) > availW && msg.length() > 8) {
+                    int keep = Math.max(6, Math.min(msg.length(), (int) (availW / (6.8f * dp))));
+                    startIdx = Math.max(0, msg.length() - keep);
+                }
+                c.save();
+                c.clipRect(txtLeft, toolbarRect.top, txtRight, toolbarRect.bottom);
+                float textY = toolbarRect.centerY() - (pSmall.descent() + pSmall.ascent()) / 2f;
+                if (startIdx > 0) {
+                    c.drawText("…", txtLeft, textY, pSmall);
+                    c.drawText(msg, startIdx, msg.length(), txtLeft + 10f * dp, textY, pSmall);
+                } else {
+                    c.drawText(msg, txtLeft, textY, pSmall);
+                }
+                c.restore();
+                pSmall.setTextAlign(Paint.Align.CENTER);
+            }
             return;
         }
 
-        for (ToolbarBtn b : toolbarButtons) {
+        // Full-width neon overlay pill for transient banners (never collides with toolbar buttons!)
+        if (transientBanner != null) {
+            bannerRect.set(toolbarRect.left + 6f * dp, toolbarRect.top + 5f * dp,
+                    toolbarRect.right - 6f * dp, toolbarRect.bottom - 3.5f * dp);
+            pFill.setColor(theme.chipBg);
+            c.drawRoundRect(bannerRect, r, r, pFill);
+            if (neonFactor > 0.1f) {
+                drawNeonOutline(c, bannerRect, r, theme.accentSecondary, 0.55f);
+            }
+            pStroke.setColor(theme.accentSecondary);
+            pStroke.setStrokeWidth(1.1f * dp);
+            c.drawRoundRect(bannerRect, r, r, pStroke);
+            pSmall.setColor(theme.accentSecondary);
+            pSmall.setTextSize(11.5f * dp);
+            c.save();
+            c.clipRect(bannerRect.left + 6f * dp, bannerRect.top, bannerRect.right - 6f * dp, bannerRect.bottom);
+            drawCenteredText(c, transientBanner, bannerRect, pSmall);
+            c.restore();
+            return;
+        }
+
+        for (int i = 0; i < toolbarButtons.size(); i++) {
+            ToolbarBtn b = toolbarButtons.get(i);
             boolean isVoiceBtn = "VOICE".equals(b.id);
             pFill.setColor(b.active ? theme.keyPressedBg : theme.chipBg);
             c.drawRoundRect(b.rect, r, r, pFill);
@@ -799,12 +1036,15 @@ public final class RedlineKeyboardView extends View {
 
             boolean isIconBtn = isVoiceBtn || "EMOJI".equals(b.id) || "SNIPPETS".equals(b.id) || "SETTINGS".equals(b.id);
             pSmall.setColor(b.active ? theme.accentPrimary : (isVoiceBtn ? theme.accentSecondary : theme.primaryText));
-            pSmall.setTextSize(isIconBtn ? 14f * dp : 11.5f * dp);
+            pSmall.setTextSize(isIconBtn ? 14f * dp : 11f * dp);
             drawCenteredText(c, b.label, b.rect, pSmall);
         }
 
         if (devBarVisible) {
-            for (KeySpec k : devBarKeys) {
+            if (devBarTypeface != null) pSmall.setTypeface(devBarTypeface);
+            boolean glow = neonFactor > 0.1f;
+            for (int i = 0; i < devBarKeys.size(); i++) {
+                KeySpec k = devBarKeys.get(i);
                 boolean active = (k.code == KeySpec.CODE_CTRL && ctrlActive)
                         || (k.code == KeySpec.CODE_ALT && altActive)
                         || (k == pressedKey);
@@ -818,17 +1058,24 @@ public final class RedlineKeyboardView extends View {
                 pStroke.setStrokeWidth(active ? 1.4f * dp : 1f * dp);
                 c.drawRoundRect(k.drawRect, r, r, pStroke);
 
-                pSmall.setColor(active ? theme.accentSecondary : theme.primaryText);
-                pSmall.setTextSize(10f * dp);
-                drawCenteredText(c, k.label, k.drawRect, pSmall);
-            }
-            return;
-        }
+                // ◈ held CTRL / ALT: a lit LED in the key's top-right corner
+                boolean held = (k.code == KeySpec.CODE_CTRL && ctrlActive) || (k.code == KeySpec.CODE_ALT && altActive);
+                if (held) {
+                    pFill.setColor(theme.accentSecondary);
+                    c.drawCircle(k.drawRect.right - 4f * dp, k.drawRect.top + 4f * dp, 1.8f * dp, pFill);
+                }
 
-        if (transientBanner != null) {
-            pSmall.setColor(theme.accentSecondary);
-            pSmall.setTextSize(11.5f * dp);
-            drawCenteredText(c, transientBanner, toolbarRect, pSmall);
+                pSmall.setColor(active ? theme.accentSecondary : theme.primaryText);
+                pSmall.setTextSize((devBarTypeface != null ? 11f : 10f) * dp);
+                if (glow) {
+                    // neon bloom behind each label, brighter on the key under your thumb
+                    pSmall.setShadowLayer((active ? 6f : 3.5f) * dp * neonFactor, 0f, 0f,
+                            active ? theme.accentSecondary : theme.accentPrimary);
+                }
+                drawCenteredText(c, k.label, k.drawRect, pSmall);
+                if (glow) pSmall.clearShadowLayer();
+            }
+            if (devBarTypeface != null) pSmall.setTypeface(uiTypeface);
             return;
         }
 
@@ -846,25 +1093,38 @@ public final class RedlineKeyboardView extends View {
             c.drawRoundRect(chip.rect, r, r, pStroke);
 
             pText.setColor(chip.isQuickPaste ? theme.accentSecondary : theme.chipText);
-            pText.setTextSize(12.5f * dp);
             pText.setTypeface(keyTypeface);
-            String label = chip.label;
-            if (label.length() > 20) label = label.substring(0, 19) + "…";
-            drawCenteredText(c, label, chip.rect, pText);
+            float chipTextSize = 12.5f * dp;
+            pText.setTextSize(chipTextSize);
+            float maxTextW = Math.max(8f * dp, chip.rect.width() - 6f * dp);
+            float measured = pText.measureText(chip.displayLabel);
+            if (measured > maxTextW) {
+                float fitted = Math.max(9.2f * dp, chipTextSize * (maxTextW / measured));
+                pText.setTextSize(fitted);
+            }
+            c.save();
+            c.clipRect(chip.rect.left + 2f * dp, chip.rect.top, chip.rect.right - 2f * dp, chip.rect.bottom);
+            drawCenteredText(c, chip.displayLabel, chip.rect, pText);
+            c.restore();
         }
     }
 
     private void drawKey(Canvas c, KeySpec key, float radius, float afterglow) {
         boolean isPressed = (key == pressedKey && !swipeGlideActive);
         boolean isAction = (key.code == KeySpec.CODE_ENTER);
-        boolean isShiftActive = (key.code == KeySpec.CODE_SHIFT && shiftState != SHIFT_OFF);
+        boolean isEffectiveShift = (shiftState != SHIFT_OFF || chordShiftPointerId != -1);
+        boolean isShiftActive = (key.code == KeySpec.CODE_SHIFT && isEffectiveShift);
         boolean isCapsLock = (key.code == KeySpec.CODE_SHIFT && shiftState == SHIFT_LOCK);
+        boolean isDelSwipe = (key.code == KeySpec.CODE_DELETE && deleteSwipeActive);
 
         int bg;
         int border;
         if (isAction) {
             bg = isPressed ? theme.accentPrimary : theme.actionKeyBg;
             border = theme.accentPrimary;
+        } else if (isDelSwipe) {
+            bg = theme.keyPressedBg;
+            border = theme.accentSecondary;
         } else if (isPressed) {
             bg = theme.keyPressedBg;
             border = theme.accentPrimary;
@@ -881,7 +1141,9 @@ public final class RedlineKeyboardView extends View {
 
         // Fast GPU-native neon outer halo for action key, active modifiers, pressed keys, and afterglow!
         if (neonFactor > 0.05f) {
-            if (isPressed) {
+            if (isDelSwipe) {
+                drawNeonOutline(c, key.drawRect, radius, theme.accentSecondary, 1.0f);
+            } else if (isPressed) {
                 drawNeonOutline(c, key.drawRect, radius, theme.accentPrimary, 1.0f);
             } else if (isAction) {
                 drawNeonOutline(c, key.drawRect, radius, theme.accentPrimary, 0.72f);
@@ -913,7 +1175,7 @@ public final class RedlineKeyboardView extends View {
                 ? RedlineTheme.withAlpha(theme.accentPrimary, Math.min(255, Math.round(120 + 135 * afterglow)))
                 : border;
         pStroke.setColor(finalBorder);
-        pStroke.setStrokeWidth((isPressed || isShiftActive || isAction) ? 1.5f * dp : 0.95f * dp);
+        pStroke.setStrokeWidth((isPressed || isShiftActive || isAction || isDelSwipe) ? 1.5f * dp : 0.95f * dp);
         c.drawRoundRect(key.drawRect, radius, radius, pStroke);
 
         // Caps lock plasma bar
@@ -925,24 +1187,27 @@ public final class RedlineKeyboardView extends View {
                     cx + bw / 2f, key.drawRect.bottom - 3f * dp, 1.5f * dp, 1.5f * dp, pFill);
         }
 
-        // Label text
+        // Label text (zero String allocations per frame)
         String display = key.label;
         if (isAction) {
             display = actionLabel;
+        } else if (isDelSwipe) {
+            display = "WORD";
         } else if (key.code == KeySpec.CODE_SPACE) {
             if (spaceTrackpadActive) display = "◀  CURSOR  ▶";
             else if (ctrlActive && altActive) display = "CTRL + ALT";
             else if (ctrlActive) display = "CTRL ACTIVE";
             else if (altActive) display = "ALT ACTIVE";
             else display = "REDLINE";
-        } else if (key.isLetter() && shiftState != SHIFT_OFF) {
-            display = display.toUpperCase();
+        } else if (key.isLetter() && isEffectiveShift) {
+            display = key.upperLabel;
         } else if (key.code == KeySpec.CODE_SHIFT) {
             display = isCapsLock ? "⇪" : "⇧";
         }
 
         int txtColor;
         if (isAction) txtColor = theme.actionKeyText;
+        else if (isDelSwipe) txtColor = theme.accentSecondary;
         else if (key.code == KeySpec.CODE_SPACE) {
             txtColor = (spaceTrackpadActive || ctrlActive || altActive) ? theme.accentSecondary : theme.hintText;
         } else {
@@ -964,20 +1229,29 @@ public final class RedlineKeyboardView extends View {
             c.drawRoundRect(key.drawRect.right - 10f * dp - barW, key.drawRect.centerY() - 1f * dp,
                     key.drawRect.right - 10f * dp, key.drawRect.centerY() + 1f * dp, 1f * dp, 1f * dp, pFill);
         } else {
-            float baseSize = (display.length() > 2) ? 12.5f : (key.special ? 17f : 19.5f);
+            float baseSize = (display.length() > 2) ? 12.0f : (key.special ? 17f : 19.5f);
+            float effScale = (display.length() > 2) ? Math.min(1.12f, fontScale) : fontScale;
             pText.setColor(txtColor);
-            pText.setTextSize(baseSize * dp * fontScale);
             pText.setTypeface(key.special ? uiTypeface : keyTypeface);
+            float sz = baseSize * dp * effScale;
+            pText.setTextSize(sz);
+            if (display.length() > 2) {
+                float maxW = Math.max(10f * dp, key.drawRect.width() - 6f * dp);
+                float mw = pText.measureText(display);
+                if (mw > maxW) {
+                    pText.setTextSize(Math.max(8.5f * dp, sz * (maxW / mw)));
+                }
+            }
             drawCenteredText(c, display, key.drawRect, pText);
         }
 
         // Top-right corner alternate symbol hint
         if (key.altText != null && !key.altText.isEmpty() && key.drawRect.width() > 22f * dp) {
             pHint.setColor(isPressed ? theme.accentSecondary : theme.hintText);
-            pHint.setTextSize(9.5f * dp);
+            pHint.setTextSize(key.altText.length() > 2 ? 7.8f * dp : 9.5f * dp);
             c.drawText(key.altText,
-                    key.drawRect.right - 4f * dp,
-                    key.drawRect.top + 11f * dp,
+                    key.drawRect.right - 3.5f * dp,
+                    key.drawRect.top + 10.5f * dp,
                     pHint);
         }
     }
@@ -1040,48 +1314,63 @@ public final class RedlineKeyboardView extends View {
     }
 
     private void drawKeyPreview(Canvas c, KeySpec key) {
+        boolean effectiveShift = (shiftState != SHIFT_OFF || chordShiftPointerId != -1);
         String text = (swipeUpTriggered && key.altText != null)
                 ? key.altText
-                : (key.isLetter() && shiftState != SHIFT_OFF ? key.label.toUpperCase() : key.label);
+                : (key.isLetter() && effectiveShift ? key.upperLabel : key.label);
         float pw = Math.max(key.drawRect.width() * 1.25f, 44f * dp);
+        if (text.length() > 2) {
+            pw = Math.max(pw, 58f * dp);
+        }
         float ph = 52f * dp;
         float cx = key.drawRect.centerX();
-        float left = Math.max(4f * dp, Math.min(getWidth() - pw - 4f * dp, cx - pw / 2f));
+        float minL = toolbarRect.left + 4f * dp;
+        float maxL = toolbarRect.right - pw - 4f * dp;
+        float left = Math.max(minL, Math.min(maxL, cx - pw / 2f));
         float bottom = key.drawRect.top - 4f * dp;
         float top = Math.max(2f * dp, bottom - ph);
 
-        RectF r = new RectF(left, top, left + pw, top + ph);
+        previewRect.set(left, top, left + pw, top + ph);
         float rad = (keyRadiusDp + 2) * dp;
         int rim = swipeUpTriggered ? theme.accentSecondary : theme.accentPrimary;
 
-        drawNeonOutline(c, r, rad, rim, 1.0f);
+        drawNeonOutline(c, previewRect, rad, rim, 1.0f);
         pFill.setColor(theme.popupBg);
-        c.drawRoundRect(r, rad, rad, pFill);
+        c.drawRoundRect(previewRect, rad, rad, pFill);
         pStroke.setColor(rim);
         pStroke.setStrokeWidth(1.8f * dp);
-        c.drawRoundRect(r, rad, rad, pStroke);
+        c.drawRoundRect(previewRect, rad, rad, pStroke);
 
         pText.setColor(swipeUpTriggered ? theme.accentSecondary : theme.primaryText);
-        pText.setTextSize(26f * dp * Math.min(1.15f, fontScale));
+        float baseSz = (text.length() > 2 ? 15f : 26f) * dp * Math.min(1.15f, fontScale);
+        pText.setTextSize(baseSz);
         pText.setTypeface(keyTypeface);
-        drawCenteredText(c, text, r, pText);
+        drawCenteredText(c, text, previewRect, pText);
+    }
+
+    private void computePopupStripRect(KeySpec key) {
+        if (key == null || key.popups == null || key.popups.length == 0) return;
+        float leftBound = (toolbarRect.width() > 0 ? toolbarRect.left : 0f) + 6f * dp;
+        float rightBound = (toolbarRect.width() > 0 ? toolbarRect.right : getWidth()) - 6f * dp;
+        float maxW = Math.max(40f * dp, rightBound - leftBound);
+
+        float cellW = 38f * dp;
+        float stripW = Math.min(maxW, key.popups.length * cellW + 8f * dp);
+        float stripH = 46f * dp;
+
+        float left = key.drawRect.centerX() - stripW / 2f;
+        left = Math.max(leftBound, Math.min(rightBound - stripW, left));
+        float bottom = key.drawRect.top - 6f * dp;
+        float top = Math.max(4f * dp, bottom - stripH);
+        popupStripRect.set(left, top, left + stripW, top + stripH);
     }
 
     private void drawPopupStrip(Canvas c, KeySpec key) {
         String[] pop = key.popups;
         if (pop == null || pop.length == 0) return;
 
-        float cellW = 38f * dp;
-        float stripW = Math.min(getWidth() - 12f * dp, pop.length * cellW + 8f * dp);
-        cellW = (stripW - 8f * dp) / pop.length;
-        float stripH = 46f * dp;
-
-        float left = key.drawRect.centerX() - stripW / 2f;
-        left = Math.max(6f * dp, Math.min(getWidth() - stripW - 6f * dp, left));
-        float bottom = key.drawRect.top - 6f * dp;
-        float top = Math.max(4f * dp, bottom - stripH);
-
-        popupStripRect.set(left, top, left + stripW, top + stripH);
+        computePopupStripRect(key);
+        float cellW = (popupStripRect.width() - 8f * dp) / pop.length;
         float rad = 8f * dp;
 
         drawNeonOutline(c, popupStripRect, rad, theme.accentPrimary, 0.9f);
@@ -1091,20 +1380,31 @@ public final class RedlineKeyboardView extends View {
         pStroke.setStrokeWidth(1.6f * dp);
         c.drawRoundRect(popupStripRect, rad, rad, pStroke);
 
+        boolean effectiveShift = (shiftState != SHIFT_OFF || chordShiftPointerId != -1);
         for (int i = 0; i < pop.length; i++) {
             float cl = popupStripRect.left + 4f * dp + i * cellW;
-            RectF cell = new RectF(cl + 1f * dp, popupStripRect.top + 4f * dp,
+            popupCellRect.set(cl + 1f * dp, popupStripRect.top + 4f * dp,
                     cl + cellW - 1f * dp, popupStripRect.bottom - 4f * dp);
             boolean sel = (i == popupSelectedIndex);
             if (sel) {
                 pFill.setColor(theme.accentPrimary);
-                c.drawRoundRect(cell, 5f * dp, 5f * dp, pFill);
+                c.drawRoundRect(popupCellRect, 5f * dp, 5f * dp, pFill);
             }
+            String itemText = formatPopupItem(pop[i], effectiveShift);
             pText.setColor(sel ? theme.actionKeyText : theme.primaryText);
-            pText.setTextSize(pop[i].length() > 2 ? 12f * dp : 18f * dp);
+            pText.setTextSize(itemText.length() > 2 ? 12f * dp : 18f * dp);
             pText.setTypeface(keyTypeface);
-            drawCenteredText(c, pop[i], cell, pText);
+            drawCenteredText(c, itemText, popupCellRect, pText);
         }
+    }
+
+    private static String formatPopupItem(String raw, boolean shifted) {
+        if (!shifted || raw == null || raw.length() != 1) return raw;
+        char ch = raw.charAt(0);
+        if (Character.isLetter(ch) && ch != 'ß') {
+            return raw.toUpperCase(Locale.ROOT);
+        }
+        return raw;
     }
 
     private void drawPanel(Canvas c) {
@@ -1113,7 +1413,8 @@ public final class RedlineKeyboardView extends View {
 
         float r = 5f * dp;
         if (panelMode == PanelMode.EMOJI && !panelTabs.isEmpty()) {
-            for (ToolbarBtn tab : panelTabs) {
+            for (int i = 0; i < panelTabs.size(); i++) {
+                ToolbarBtn tab = panelTabs.get(i);
                 pFill.setColor(tab.active ? theme.keyPressedBg : theme.chipBg);
                 c.drawRoundRect(tab.rect, r, r, pFill);
                 if (tab.active && neonFactor > 0.1f) {
@@ -1128,16 +1429,21 @@ public final class RedlineKeyboardView extends View {
                 pSmall.setTypeface(Typeface.SANS_SERIF);
                 drawCenteredText(c, tab.label, tab.rect, pSmall);
             }
-            pSmall.setTypeface(Typeface.create(Typeface.MONOSPACE, Typeface.BOLD));
+            // Restore configured UI typeface without per-frame allocation
+            pSmall.setTypeface(uiTypeface);
         } else {
             String title = (panelMode == PanelMode.CLIPBOARD)
                     ? "CLIPBOARD // HOLD TO PIN ★"
                     : "SNIPPETS // QUICK MACROS";
+            float titleClipR = (panelMode == PanelMode.CLIPBOARD ? panelClearBtn.left : panelCloseBtn.left) - 6f * dp;
 
             pSmall.setColor(theme.accentPrimary);
             pSmall.setTextAlign(Paint.Align.LEFT);
             pSmall.setTextSize(11f * dp);
-            c.drawText(title, 10f * dp, panelHeaderRect.centerY() + 4f * dp, pSmall);
+            c.save();
+            c.clipRect(panelHeaderRect.left + 8f * dp, panelHeaderRect.top, Math.max(panelHeaderRect.left + 20f * dp, titleClipR), panelHeaderRect.bottom);
+            c.drawText(title, panelHeaderRect.left + 10f * dp, panelHeaderRect.centerY() + 4f * dp, pSmall);
+            c.restore();
             pSmall.setTextAlign(Paint.Align.CENTER);
         }
 
@@ -1159,17 +1465,25 @@ public final class RedlineKeyboardView extends View {
         drawCenteredText(c, "KEYS", panelCloseBtn, pSmall);
 
         c.save();
-        c.clipRect(0, panelHeaderRect.bottom, getWidth(), keyAreaRect.bottom);
+        c.clipRect(keyAreaRect.left, panelHeaderRect.bottom, keyAreaRect.right, keyAreaRect.bottom);
         c.translate(0, -panelScrollY);
 
         if (panelItems.isEmpty()) {
             pText.setColor(theme.hintText);
             pText.setTextSize(13f * dp);
             pText.setTypeface(keyTypeface);
-            c.drawText("No items yet — copy any text to see it here.",
-                    getWidth() / 2f, panelHeaderRect.bottom + 54f * dp, pText);
+            String emptyMsg = (panelMode == PanelMode.SNIPPETS)
+                    ? "No snippets yet — add quick macros in Settings."
+                    : "No items yet — copy any text to see it here.";
+            c.drawText(emptyMsg, keyAreaRect.centerX(), panelHeaderRect.bottom + 54f * dp, pText);
         } else {
-            for (PanelItem item : panelItems) {
+            float visTop = panelHeaderRect.bottom + panelScrollY;
+            float visBot = keyAreaRect.bottom + panelScrollY;
+            for (int i = 0; i < panelItems.size(); i++) {
+                PanelItem item = panelItems.get(i);
+                // Viewport cull off-screen items for 120Hz scrolling
+                if (item.rect.bottom < visTop || item.rect.top > visBot) continue;
+
                 boolean pressed = (item == panelPressedItem);
                 pFill.setColor(pressed ? theme.keyPressedBg : theme.keyBg);
                 c.drawRoundRect(item.rect, r, r, pFill);
@@ -1182,8 +1496,11 @@ public final class RedlineKeyboardView extends View {
                     pText.setColor(item.pinned ? theme.accentSecondary : theme.primaryText);
                     pText.setTextSize(13f * dp);
                     pText.setTypeface(Typeface.MONOSPACE);
+                    c.save();
+                    c.clipRect(item.rect.left + 8f * dp, item.rect.top, item.rect.right - 8f * dp, item.rect.bottom);
                     c.drawText(item.label, item.rect.left + 10f * dp,
                             item.rect.centerY() - (pText.descent() + pText.ascent()) / 2f, pText);
+                    c.restore();
                     pText.setTextAlign(Paint.Align.CENTER);
                 } else if (panelMode == PanelMode.EMOJI) {
                     boolean wide = item.label.length() > 3;
@@ -1196,7 +1513,10 @@ public final class RedlineKeyboardView extends View {
                     pText.setColor(theme.primaryText);
                     pText.setTextSize(12.5f * dp);
                     pText.setTypeface(Typeface.MONOSPACE);
+                    c.save();
+                    c.clipRect(item.rect.left + 4f * dp, item.rect.top, item.rect.right - 4f * dp, item.rect.bottom);
                     drawCenteredText(c, item.label, item.rect, pText);
+                    c.restore();
                 }
             }
         }
@@ -1215,22 +1535,73 @@ public final class RedlineKeyboardView extends View {
         float x = e.getX(idx);
         float y = e.getY(idx);
 
-        if (panelMode != PanelMode.NONE && (panelPressedItem != null || panelDragging || y >= keyAreaRect.top)) {
-            return handlePanelTouch(e);
+        // Route touches cleanly when an inline panel is open (zero fall-through to keys underneath!)
+        if (panelMode != PanelMode.NONE) {
+            if (panelTouchActive) {
+                return handlePanelTouch(e);
+            }
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (y >= keyAreaRect.top) {
+                    panelTouchActive = true;
+                    return handlePanelTouch(e);
+                }
+                if (y <= toolbarRect.bottom) {
+                    handleToolbarTap(x, y);
+                }
+                return true;
+            }
+            return true;
         }
 
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN: {
-                // Multi-touch fast tap: commit prior key immediately if not gliding/trackpadding
-                if (pressedKey != null && !longPressActive && !spaceTrackpadActive
-                        && !deleteSwipeActive && !swipeGlideActive) {
-                    commitKey(pressedKey, swipeUpTriggered);
-                    cancelTimers();
+                if (action == MotionEvent.ACTION_POINTER_DOWN) {
+                    // Never allow a stray second finger to cancel an active glide, trackpad, word-delete, or popup!
+                    if (swipeGlideActive || spaceTrackpadActive || deleteSwipeActive || longPressActive) {
+                        return true;
+                    }
+
+                    // Shift-chord support: holding Shift with thumb 1 while tapping letters with thumb 2
+                    if (pressedKey != null && pressedKey.code == KeySpec.CODE_SHIFT && y > toolbarRect.bottom) {
+                        KeySpec chordHit = findKeyAt(x, y);
+                        if (chordHit != null && chordHit.code != KeySpec.CODE_SHIFT) {
+                            chordShiftPointerId = activePointerId;
+                            chordShiftUsed = true;
+                            cancelTimers();
+                            if (shiftState == SHIFT_OFF && listener != null) {
+                                listener.onShiftToggle();
+                            }
+                            resetTouchState();
+                        }
+                    }
+
+                    // Multi-touch fast two-thumb rollover: commit prior key in press order & reset cleanly!
+                    if (pressedKey != null) {
+                        if (!repeating) {
+                            addAfterglow(pressedKey);
+                            commitKey(pressedKey, swipeUpTriggered);
+                        }
+                        cancelTimers();
+                        swipeCount = 0;
+                        resetTouchState();
+                    }
+                } else {
+                    // Fresh primary touch: ensure no stale state lingers
+                    chordShiftPointerId = -1;
+                    chordShiftUsed = false;
                 }
 
                 if (y <= toolbarRect.bottom) {
-                    if (handleToolbarTap(x, y)) return true;
+                    if (handleToolbarTap(x, y)) {
+                        postInvalidateOnAnimation();
+                        return true;
+                    }
+                    // Empty space in non-dev toolbar should not leak down to row 0
+                    if (!devBarVisible) {
+                        postInvalidateOnAnimation();
+                        return true;
+                    }
                 }
 
                 KeySpec hit = findKeyAt(x, y);
@@ -1239,6 +1610,7 @@ public final class RedlineKeyboardView extends View {
                     pressedKey = hit;
                     downX = x;
                     downY = y;
+                    lastMoveX = x;
                     lastTrackX = x;
                     spaceTrackpadActive = false;
                     deleteSwipeActive = false;
@@ -1250,19 +1622,31 @@ public final class RedlineKeyboardView extends View {
                     swipeGlideActive = false;
                     swipeCount = 0;
                     swipeTotalDist = 0f;
+                    swipeSecondLetter = null;
+                    swipeVisitedThirdLetter = false;
                     if (swipeTypingEnabled && currentLayer == KeyboardLayouts.Layer.ALPHA && hit.isLetter()) {
                         swipeX[0] = x;
                         swipeY[0] = y;
                         swipeCount = 1;
-                        swipeShiftSnapshot = shiftState;
+                        swipeShiftSnapshot = (chordShiftPointerId != -1 && shiftState == SHIFT_OFF)
+                                ? SHIFT_ONCE : shiftState;
                     }
 
                     if (listener != null) listener.onHaptic(true);
 
                     cancelTimers();
-                    long lpDelay = hit.repeatable ? 340L : 290L;
+                    long lpDelay;
+                    if (hit.code == KeySpec.CODE_SPACE) {
+                        lpDelay = 560L; // Prevent accidental IME picker when hesitating before trackpad drag
+                    } else if (hit.repeatable) {
+                        lpDelay = 340L;
+                    } else {
+                        lpDelay = 290L;
+                    }
                     handler.postDelayed(longPressRunnable, lpDelay);
                     invalidate();
+                } else {
+                    postInvalidateOnAnimation();
                 }
                 return true;
             }
@@ -1272,47 +1656,67 @@ public final class RedlineKeyboardView extends View {
                 if (pIdx < 0 || pressedKey == null) return true;
                 float mx = e.getX(pIdx);
                 float my = e.getY(pIdx);
+                lastMoveX = mx;
 
-                // Sliding long-press popup selection
+                // Sliding long-press popup selection (deadzone prevents right-edge micro-jitter jump)
                 if (longPressActive && pressedKey.popups != null && pressedKey.popups.length > 0) {
-                    float rel = (mx - popupStripRect.left) / Math.max(1f, popupStripRect.width());
-                    int newIdx = (int) Math.floor(rel * pressedKey.popups.length);
-                    newIdx = Math.max(0, Math.min(pressedKey.popups.length - 1, newIdx));
-                    if (newIdx != popupSelectedIndex) {
-                        popupSelectedIndex = newIdx;
-                        if (listener != null) listener.onHaptic(true);
-                        invalidate();
+                    if (!popupSlid && Math.abs(mx - popupAnchorX) > 10f * dp) {
+                        popupSlid = true;
+                    }
+                    if (popupSlid) {
+                        float innerL = popupStripRect.left + 4f * dp;
+                        float innerW = Math.max(1f, popupStripRect.width() - 8f * dp);
+                        float rel = (mx - innerL) / innerW;
+                        int newIdx = (int) Math.floor(rel * pressedKey.popups.length);
+                        newIdx = Math.max(0, Math.min(pressedKey.popups.length - 1, newIdx));
+                        if (newIdx != popupSelectedIndex) {
+                            popupSelectedIndex = newIdx;
+                            if (listener != null) listener.onHaptic(true);
+                            invalidate();
+                        }
                     }
                     return true;
                 }
 
                 // Spacebar horizontal cursor trackpad
-                if (pressedKey.code == KeySpec.CODE_SPACE && spaceCursor) {
+                if (pressedKey.code == KeySpec.CODE_SPACE) {
                     float dxTotal = mx - downX;
-                    if (!spaceTrackpadActive && Math.abs(dxTotal) > 18f * dp) {
-                        spaceTrackpadActive = true;
-                        cancelTimers();
-                        lastTrackX = mx;
-                        invalidate();
+                    if (Math.abs(dxTotal) > 10f * dp) {
+                        // Moving thumb on spacebar cancels IME picker long-press immediately
+                        handler.removeCallbacks(longPressRunnable);
                     }
-                    if (spaceTrackpadActive) {
-                        float step = 14f * dp;
-                        float deltaX = mx - lastTrackX;
-                        while (deltaX >= step) {
+                    if (spaceCursor) {
+                        if (!spaceTrackpadActive && Math.abs(dxTotal) > 16f * dp) {
+                            spaceTrackpadActive = true;
+                            cancelTimers();
+                            lastTrackX = mx;
                             if (listener != null) {
-                                listener.onCursorMove(1);
+                                listener.onCursorMove(dxTotal > 0 ? 1 : -1);
                                 listener.onHaptic(true);
                             }
-                            lastTrackX += step;
-                            deltaX = mx - lastTrackX;
-                        }
-                        while (deltaX <= -step) {
-                            if (listener != null) {
-                                listener.onCursorMove(-1);
-                                listener.onHaptic(true);
+                            invalidate();
+                        } else if (spaceTrackpadActive) {
+                            float step = 14f * dp;
+                            float deltaX = mx - lastTrackX;
+                            int moves = 0;
+                            while (deltaX >= step && moves < 8) {
+                                if (listener != null) {
+                                    listener.onCursorMove(1);
+                                    listener.onHaptic(true);
+                                }
+                                lastTrackX += step;
+                                deltaX = mx - lastTrackX;
+                                moves++;
                             }
-                            lastTrackX -= step;
-                            deltaX = mx - lastTrackX;
+                            while (deltaX <= -step && moves < 8) {
+                                if (listener != null) {
+                                    listener.onCursorMove(-1);
+                                    listener.onHaptic(true);
+                                }
+                                lastTrackX -= step;
+                                deltaX = mx - lastTrackX;
+                                moves++;
+                            }
                         }
                     }
                     return true;
@@ -1321,7 +1725,10 @@ public final class RedlineKeyboardView extends View {
                 // Swipe-left on Backspace -> delete whole words
                 if (pressedKey.code == KeySpec.CODE_DELETE) {
                     float dxTotal = mx - downX;
-                    if (!deleteSwipeActive && dxTotal < -28f * dp) {
+                    if (!deleteSwipeActive && dxTotal < -14f * dp) {
+                        handler.removeCallbacks(longPressRunnable);
+                    }
+                    if (!deleteSwipeActive && dxTotal < -24f * dp) {
                         deleteSwipeActive = true;
                         repeating = false;
                         cancelTimers();
@@ -1330,10 +1737,13 @@ public final class RedlineKeyboardView extends View {
                             listener.onDeleteWord();
                             listener.onHaptic(false);
                         }
+                        invalidate();
                     } else if (deleteSwipeActive) {
                         float step = 28f * dp;
-                        if (mx - lastTrackX <= -step) {
-                            lastTrackX = mx;
+                        int moves = 0;
+                        while (mx - lastTrackX <= -step && moves < 3) {
+                            lastTrackX -= step;
+                            moves++;
                             if (listener != null) {
                                 listener.onDeleteWord();
                                 listener.onHaptic(true);
@@ -1343,54 +1753,78 @@ public final class RedlineKeyboardView extends View {
                     return true;
                 }
 
-                // Complex Glide / Swipe Typing vs Swipe-Up Alt Symbol disambiguation
+                // Glide / Swipe Typing vs Flick-Up Alt Symbol disambiguation
                 if (swipeTypingEnabled && currentLayer == KeyboardLayouts.Layer.ALPHA
                         && pressedKey.isLetter() && swipeCount > 0) {
-                    // Consume batched historical points for ultra-accurate high-speed curves!
                     int hist = e.getHistorySize();
                     for (int h = 0; h < hist; h++) {
-                        appendSwipePoint(e.getHistoricalX(pIdx, h), e.getHistoricalY(pIdx, h));
+                        appendSwipePoint(e.getHistoricalX(pIdx, h), e.getHistoricalY(pIdx, h), 3.5f * dp);
                     }
-                    appendSwipePoint(mx, my);
+                    appendSwipePoint(mx, my, 3.5f * dp);
 
                     if (!swipeGlideActive) {
                         float absDx = Math.abs(mx - downX);
                         float dy = my - downY;
-                        // Cancel long-press as soon as thumb starts moving so swipe never gets blocked!
+                        float netDist = (float) Math.hypot(mx - downX, dy);
+
+                        // Cancel long-press as soon as thumb starts moving meaningfully
                         if (swipeTotalDist > 11f * dp) {
                             cancelTimers();
                         }
+
                         KeySpec under = findKeyAt(mx, my);
                         boolean movedToAnotherLetter = (under != null && under.isLetter() && under != pressedKey);
-                        boolean straightUpFlick = swipeUpSym && pressedKey.altText != null
-                                && dy < -24f * dp && absDx < approxKeyWidth * 0.45f && !movedToAnotherLetter;
+                        if (movedToAnotherLetter) {
+                            if (swipeSecondLetter == null) {
+                                swipeSecondLetter = under;
+                            } else if (under != swipeSecondLetter) {
+                                swipeVisitedThirdLetter = true;
+                            }
+                        }
 
-                        if (swipeTotalDist > approxKeyWidth * 0.50f
-                                && (movedToAnotherLetter || absDx > approxKeyWidth * 0.48f || dy > approxKeyWidth * 0.50f)) {
-                            // Engage Neon Glide Typing immediately!
+                        boolean canFlickUp = swipeUpSym && pressedKey.altText != null && !pressedKey.altText.isEmpty();
+                        // Short straight-up flick stays in alt-symbol mode until finger curves/continues into a multi-letter glide
+                        boolean straightUpBand = canFlickUp
+                                && dy < -20f * dp
+                                && absDx < approxKeyWidth * 0.42f
+                                && Math.abs(dy) > absDx * 1.8f
+                                && swipeTotalDist < approxKeyWidth * 1.45f
+                                && !swipeVisitedThirdLetter;
+
+                        float minGlideDist = Math.max(24f * dp, approxKeyWidth * 0.72f);
+                        if (swipeTotalDist >= minGlideDist
+                                && !straightUpBand
+                                && (movedToAnotherLetter || netDist >= approxKeyWidth * 0.78f
+                                    || absDx >= approxKeyWidth * 0.62f || dy >= approxKeyWidth * 0.62f)) {
                             swipeGlideActive = true;
                             swipeUpTriggered = false;
                             cancelTimers();
                             invalidate();
                             return true;
-                        } else if (straightUpFlick) {
-                            if (!swipeUpTriggered) {
-                                swipeUpTriggered = true;
-                                cancelTimers();
-                                if (listener != null) listener.onHaptic(true);
+                        }
+
+                        if (canFlickUp) {
+                            boolean wantFlick = straightUpBand && dy < -24f * dp;
+                            if (wantFlick != swipeUpTriggered) {
+                                swipeUpTriggered = wantFlick;
+                                if (wantFlick) {
+                                    cancelTimers();
+                                    if (listener != null) listener.onHaptic(true);
+                                }
                                 invalidate();
                             }
-                            return true;
                         }
+                        return true;
                     } else {
                         invalidate();
                         return true;
                     }
                 }
 
-                // Swipe-up alt symbol for non-letter keys (numbers, punctuation)
-                if (!swipeGlideActive && swipeUpSym && pressedKey.altText != null && !pressedKey.special) {
-                    boolean nowUp = (downY - my) > 25f * dp && Math.abs(mx - downX) < approxKeyWidth * 0.65f;
+                // Swipe-up alt symbol for printable keys (numbers, punctuation, symbols, numpad, letters when swipe off) + ?123
+                if (!swipeGlideActive && swipeUpSym && pressedKey.altText != null && !pressedKey.altText.isEmpty()
+                        && (pressedKey.isPrintable() || pressedKey.code == KeySpec.CODE_MODE_SYM1)) {
+                    boolean nowUp = (downY - my) > 24f * dp && Math.abs(mx - downX) < approxKeyWidth * 0.65f;
                     if (nowUp != swipeUpTriggered) {
                         swipeUpTriggered = nowUp;
                         if (nowUp) {
@@ -1399,6 +1833,9 @@ public final class RedlineKeyboardView extends View {
                         }
                         invalidate();
                     }
+                } else if (pressedKey.repeatable && Math.hypot(mx - downX, my - downY) > 40f * dp) {
+                    // Cancel arrow/dev-key repeat if finger drifts far off key
+                    cancelTimers();
                 }
                 return true;
             }
@@ -1406,10 +1843,26 @@ public final class RedlineKeyboardView extends View {
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP: {
                 int pid = e.getPointerId(idx);
+                if (pid == chordShiftPointerId) {
+                    chordShiftPointerId = -1;
+                    if (chordShiftUsed && shiftState == SHIFT_ONCE && listener != null) {
+                        listener.onShiftToggle();
+                    }
+                    chordShiftUsed = false;
+                    invalidate();
+                    if (pid != activePointerId) return true;
+                }
                 if (pid != activePointerId) return true;
                 cancelTimers();
 
                 if (swipeGlideActive && swipeCount >= 2) {
+                    // Capture final lift point so end-key accuracy is sharp
+                    int hist = e.getHistorySize();
+                    for (int h = 0; h < hist; h++) {
+                        appendSwipePoint(e.getHistoricalX(idx, h), e.getHistoricalY(idx, h), 1.5f * dp);
+                    }
+                    appendSwipePoint(x, y, 1.5f * dp);
+
                     if (listener != null) {
                         listener.onSwipeGesture(swipeX, swipeY, swipeCount, approxKeyWidth, swipeShiftSnapshot);
                         listener.onHaptic(true);
@@ -1422,12 +1875,12 @@ public final class RedlineKeyboardView extends View {
                 }
 
                 if (pressedKey != null) {
-                    // Trigger crisp neon afterglow on keycap
-                    glowKey = pressedKey;
-                    glowEndMs = SystemClock.uptimeMillis() + AFTERGLOW_MS;
+                    addAfterglow(pressedKey);
 
                     if (longPressActive && pressedKey.popups != null && pressedKey.popups.length > 0) {
-                        String chosen = pressedKey.popups[popupSelectedIndex];
+                        int safeIdx = Math.max(0, Math.min(pressedKey.popups.length - 1, popupSelectedIndex));
+                        boolean effectiveShift = (shiftState != SHIFT_OFF || chordShiftPointerId != -1);
+                        String chosen = formatPopupItem(pressedKey.popups[safeIdx], effectiveShift);
                         if (listener != null) listener.onCommitText(chosen);
                     } else if (!spaceTrackpadActive && !deleteSwipeActive && !repeating) {
                         commitKey(pressedKey, swipeUpTriggered);
@@ -1443,6 +1896,9 @@ public final class RedlineKeyboardView extends View {
                 cancelTimers();
                 swipeGlideActive = false;
                 swipeCount = 0;
+                swipeFadeEndMs = 0L;
+                chordShiftPointerId = -1;
+                chordShiftUsed = false;
                 resetTouchState();
                 invalidate();
                 return true;
@@ -1451,12 +1907,24 @@ public final class RedlineKeyboardView extends View {
         return true;
     }
 
-    private void appendSwipePoint(float px, float py) {
-        if (swipeCount <= 0 || swipeCount >= MAX_SWIPE_PTS) return;
+    private void appendSwipePoint(float px, float py, float minStepPx) {
+        if (swipeCount <= 0) return;
+        // Downsample in-place if stroke exceeds buffer so long words never drop their ending
+        if (swipeCount >= MAX_SWIPE_PTS) {
+            int write = 1;
+            for (int read = 2; read < swipeCount - 1; read += 2) {
+                swipeX[write] = swipeX[read];
+                swipeY[write] = swipeY[read];
+                write++;
+            }
+            swipeX[write] = swipeX[swipeCount - 1];
+            swipeY[write] = swipeY[swipeCount - 1];
+            swipeCount = write + 1;
+        }
         float dx = px - swipeX[swipeCount - 1];
         float dy = py - swipeY[swipeCount - 1];
         float dist = (float) Math.hypot(dx, dy);
-        if (dist >= 3.5f * dp) {
+        if (dist >= minStepPx) {
             swipeX[swipeCount] = px;
             swipeY[swipeCount] = py;
             swipeCount++;
@@ -1473,11 +1941,16 @@ public final class RedlineKeyboardView extends View {
             return true;
         }
 
-        for (ToolbarBtn b : toolbarButtons) {
-            if (b.rect.contains(x, y)) {
+        // Generous vertical hit zone across full toolbar height (horizontal slop +/- 1.5dp)
+        float slopX = 1.5f * dp;
+        for (int i = 0; i < toolbarButtons.size(); i++) {
+            ToolbarBtn b = toolbarButtons.get(i);
+            if (x >= b.rect.left - slopX && x <= b.rect.right + slopX
+                    && y >= toolbarRect.top && y <= toolbarRect.bottom) {
                 if (listener != null) listener.onHaptic(true);
                 switch (b.id) {
                     case "DEV_TOGGLE":
+                        cancelAllActivity();
                         devBarVisible = !devBarVisible;
                         panelMode = PanelMode.NONE;
                         layoutToolbar(getWidth());
@@ -1493,7 +1966,10 @@ public final class RedlineKeyboardView extends View {
                         openPanel(PanelMode.EMOJI);
                         return true;
                     case "VOICE":
+                        cancelAllActivity();
                         panelMode = PanelMode.NONE;
+                        layoutToolbar(getWidth());
+                        invalidate();
                         if (listener != null) listener.onVoiceToggle();
                         return true;
                     case "SETTINGS":
@@ -1504,14 +1980,16 @@ public final class RedlineKeyboardView extends View {
         }
 
         if (!devBarVisible) {
-            for (SuggestionChip chip : suggestionChips) {
-                if (chip.rect.contains(x, y)) {
+            for (int i = 0; i < suggestionChips.size(); i++) {
+                SuggestionChip chip = suggestionChips.get(i);
+                if (x >= chip.rect.left - slopX && x <= chip.rect.right + slopX
+                        && y >= toolbarRect.top && y <= toolbarRect.bottom) {
                     if (listener != null) {
                         listener.onHaptic(true);
                         if (chip.isQuickPaste && quickPastePreview != null) {
                             listener.onCommitText(quickPastePreview);
                         } else {
-                            listener.onSuggestionPicked(chip.label);
+                            listener.onSuggestionPicked(chip.rawValue);
                         }
                     }
                     return true;
@@ -1522,13 +2000,18 @@ public final class RedlineKeyboardView extends View {
     }
 
     private boolean handlePanelTouch(MotionEvent e) {
-        float x = e.getX();
-        float y = e.getY();
+        int action = e.getActionMasked();
+        int idx = e.getActionIndex();
 
-        switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
+        switch (action) {
+            case MotionEvent.ACTION_DOWN: {
+                float x = e.getX(idx);
+                float y = e.getY(idx);
+                panelPointerId = e.getPointerId(idx);
+
                 if (panelCloseBtn.contains(x, y)) {
                     if (listener != null) listener.onHaptic(true);
+                    resetPanelTouchState();
                     panelMode = PanelMode.NONE;
                     layoutToolbar(getWidth());
                     invalidate();
@@ -1540,6 +2023,8 @@ public final class RedlineKeyboardView extends View {
                             if (listener != null) listener.onHaptic(true);
                             glyphTabIndex = ti;
                             panelScrollY = 0f;
+                            panelPressedItem = null;
+                            panelDragging = false;
                             rebuildPanelItems();
                             invalidate();
                             return true;
@@ -1551,6 +2036,8 @@ public final class RedlineKeyboardView extends View {
                         listener.onHaptic(false);
                         listener.onClearRecentClips();
                     }
+                    panelPressedItem = null;
+                    panelDragging = false;
                     rebuildPanelItems();
                     invalidate();
                     return true;
@@ -1561,12 +2048,17 @@ public final class RedlineKeyboardView extends View {
                 panelLongPressTriggered = false;
                 panelPressedItem = findPanelItem(x, y + panelScrollY);
                 if (panelPressedItem != null && panelMode == PanelMode.CLIPBOARD) {
+                    handler.removeCallbacks(panelLongPressRunnable);
                     handler.postDelayed(panelLongPressRunnable, 420L);
                 }
                 invalidate();
                 return true;
+            }
 
-            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_MOVE: {
+                int pIdx = e.findPointerIndex(panelPointerId);
+                if (pIdx < 0) return true;
+                float y = e.getY(pIdx);
                 float dy = y - panelLastY;
                 if (!panelDragging && Math.abs(y - panelTouchDownY) > 10f * dp) {
                     panelDragging = true;
@@ -1579,8 +2071,22 @@ public final class RedlineKeyboardView extends View {
                     invalidate();
                 }
                 return true;
+            }
 
-            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP: {
+                int pid = e.getPointerId(idx);
+                if (pid == panelPointerId) {
+                    // Transfer scroll tracking to remaining pointer cleanly without jumping
+                    int newIdx = (idx == 0) ? 1 : 0;
+                    if (newIdx < e.getPointerCount()) {
+                        panelPointerId = e.getPointerId(newIdx);
+                        panelLastY = e.getY(newIdx);
+                    }
+                }
+                return true;
+            }
+
+            case MotionEvent.ACTION_UP: {
                 handler.removeCallbacks(panelLongPressRunnable);
                 if (!panelDragging && !panelLongPressTriggered && panelPressedItem != null) {
                     if (listener != null) {
@@ -1592,24 +2098,25 @@ public final class RedlineKeyboardView extends View {
                         layoutToolbar(getWidth());
                     }
                 }
-                panelPressedItem = null;
-                panelDragging = false;
+                resetPanelTouchState();
                 invalidate();
                 return true;
+            }
 
-            case MotionEvent.ACTION_CANCEL:
+            case MotionEvent.ACTION_CANCEL: {
                 handler.removeCallbacks(panelLongPressRunnable);
-                panelPressedItem = null;
-                panelDragging = false;
+                resetPanelTouchState();
                 invalidate();
                 return true;
+            }
         }
         return true;
     }
 
     private PanelItem findPanelItem(float x, float scrolledY) {
         if (scrolledY - panelScrollY < panelHeaderRect.bottom) return null;
-        for (PanelItem item : panelItems) {
+        for (int i = 0; i < panelItems.size(); i++) {
+            PanelItem item = panelItems.get(i);
             if (item.rect.contains(x, scrolledY)) return item;
         }
         return null;
@@ -1617,12 +2124,15 @@ public final class RedlineKeyboardView extends View {
 
     private KeySpec findKeyAt(float x, float y) {
         if (devBarVisible && y <= toolbarRect.bottom) {
-            for (KeySpec k : devBarKeys) {
+            for (int i = 0; i < devBarKeys.size(); i++) {
+                KeySpec k = devBarKeys.get(i);
                 if (k.bounds.contains(x, y)) return k;
             }
         }
-        for (List<KeySpec> row : rows) {
-            for (KeySpec k : row) {
+        for (int r = 0; r < rows.size(); r++) {
+            List<KeySpec> row = rows.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                KeySpec k = row.get(i);
                 if (k.bounds.contains(x, y)) return k;
             }
         }
@@ -1631,14 +2141,20 @@ public final class RedlineKeyboardView extends View {
 
     private void commitKey(KeySpec key, boolean useAlt) {
         if (listener == null || key == null) return;
-        if (useAlt && key.altText != null && !key.altText.isEmpty()) {
-            listener.onCommitText(key.altText);
-            return;
+        if (useAlt) {
+            if (key.code == KeySpec.CODE_MODE_SYM1) {
+                listener.onLayerSwitch(KeyboardLayouts.Layer.NUMPAD);
+                return;
+            }
+            if (key.altText != null && !key.altText.isEmpty()) {
+                listener.onCommitText(key.altText);
+                return;
+            }
         }
 
         switch (key.code) {
             case KeySpec.CODE_SHIFT: {
-                long now = System.currentTimeMillis();
+                long now = SystemClock.uptimeMillis();
                 if (now - lastShiftTapMs < 320L && shiftState == SHIFT_ONCE) {
                     listener.onShiftLock();
                     lastShiftTapMs = 0L;
@@ -1655,7 +2171,39 @@ public final class RedlineKeyboardView extends View {
             case KeySpec.CODE_MODE_NUMPAD: listener.onLayerSwitch(KeyboardLayouts.Layer.NUMPAD); break;
             case KeySpec.CODE_CTRL: listener.onCtrlToggle(); break;
             case KeySpec.CODE_ALT: listener.onAltToggle(); break;
-            default: listener.onKeyPress(key, shiftState != SHIFT_OFF); break;
+            default:
+                listener.onKeyPress(key, shiftState != SHIFT_OFF || chordShiftPointerId != -1);
+                break;
+        }
+    }
+
+    private void addAfterglow(KeySpec k) {
+        if (k == null || neonFactor <= 0.05f) return;
+        long end = SystemClock.uptimeMillis() + AFTERGLOW_MS;
+        for (int i = 0; i < MAX_GLOW_SLOTS; i++) {
+            if (glowKeys[i] == k) {
+                glowEnds[i] = end;
+                return;
+            }
+        }
+        glowKeys[glowCursor] = k;
+        glowEnds[glowCursor] = end;
+        glowCursor = (glowCursor + 1) % MAX_GLOW_SLOTS;
+    }
+
+    private float getAfterglowAlpha(KeySpec k, long now) {
+        for (int i = 0; i < MAX_GLOW_SLOTS; i++) {
+            if (glowKeys[i] == k && now < glowEnds[i]) {
+                return (glowEnds[i] - now) / (float) AFTERGLOW_MS;
+            }
+        }
+        return 0f;
+    }
+
+    private void clearAfterglows() {
+        for (int i = 0; i < MAX_GLOW_SLOTS; i++) {
+            glowKeys[i] = null;
+            glowEnds[i] = 0L;
         }
     }
 
@@ -1672,7 +2220,18 @@ public final class RedlineKeyboardView extends View {
         deleteSwipeActive = false;
         swipeUpTriggered = false;
         longPressActive = false;
+        popupSlid = false;
         repeating = false;
+        swipeSecondLetter = null;
+        swipeVisitedThirdLetter = false;
+    }
+
+    private void resetPanelTouchState() {
+        panelTouchActive = false;
+        panelPointerId = -1;
+        panelPressedItem = null;
+        panelDragging = false;
+        panelLongPressTriggered = false;
     }
 
     private static final class ToolbarBtn {
@@ -1690,12 +2249,14 @@ public final class RedlineKeyboardView extends View {
     }
 
     private static final class SuggestionChip {
-        final String label;
+        final String rawValue;
+        final String displayLabel;
         final boolean isQuickPaste;
         final RectF rect;
 
-        SuggestionChip(String label, boolean isQuickPaste, RectF rect) {
-            this.label = label;
+        SuggestionChip(String rawValue, String displayLabel, boolean isQuickPaste, RectF rect) {
+            this.rawValue = rawValue;
+            this.displayLabel = displayLabel;
             this.isQuickPaste = isQuickPaste;
             this.rect = rect;
         }

@@ -94,7 +94,7 @@ public final class KeyboardLayouts {
                 : KeySpec.symWeighted(",", "/", 1.0f, true, ";", ":", "-", "_", "(", ")");
         KeySpec rightPunct = isUrlOrEmail
                 ? KeySpec.symWeighted(".", ".com", 1.0f, true, ".org", ".io", ".dev", ".net", "/")
-                : KeySpec.symWeighted(".", "?", 1.0f, true, "!", "?", ",", ":", ";", "...", "'", "\"", "/");
+                : KeySpec.symWeighted(".", "?", 1.0f, true, "!", ",", ":", ";", "...", "'", "\"", "/");
 
         rows.add(Arrays.asList(
                 KeySpec.special(KeySpec.CODE_MODE_SYM1, "?123", "123", 1.45f, false),
@@ -160,9 +160,9 @@ public final class KeyboardLayouts {
         ));
         rows.add(Arrays.asList(
                 KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.45f, false),
-                KeySpec.symWeighted("<", "≤", 1.0f, true),
+                KeySpec.symWeighted(",", "«", 1.0f, true, "‹", ";"),
                 KeySpec.special(KeySpec.CODE_SPACE, "SPACE", null, 4.7f, false),
-                KeySpec.symWeighted(">", "≥", 1.0f, true),
+                KeySpec.symWeighted(".", "»", 1.0f, true, "›", "…"),
                 KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.65f, false)
         ));
         return rows;
@@ -172,21 +172,21 @@ public final class KeyboardLayouts {
         List<List<KeySpec>> rows = new ArrayList<>();
         rows.add(Arrays.asList(
                 KeySpec.sym("1", null), KeySpec.sym("2", null), KeySpec.sym("3", null),
-                KeySpec.symWeighted("-", "+", 0.9f, true)
+                KeySpec.symWeighted("-", "+", 0.9f, true, "*", "/", "=")
         ));
         rows.add(Arrays.asList(
                 KeySpec.sym("4", null), KeySpec.sym("5", null), KeySpec.sym("6", null),
-                KeySpec.symWeighted("(", ")", 0.9f, true)
+                KeySpec.symWeighted("(", ")", 0.9f, true, "*", "#")
         ));
         rows.add(Arrays.asList(
                 KeySpec.sym("7", null), KeySpec.sym("8", null), KeySpec.sym("9", null),
                 KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 0.9f, true)
         ));
         rows.add(Arrays.asList(
-                KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 0.9f, false),
-                KeySpec.sym("0", "+"),
-                KeySpec.sym(".", ","),
-                KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.0f, false)
+                KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.0f, false),
+                KeySpec.sym("0", "+", "*", "#"),
+                KeySpec.sym(".", ",", ":", "-", "/"),
+                KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 0.9f, false)
         ));
         return rows;
     }

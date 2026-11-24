@@ -57,33 +57,33 @@ public final class RedlineTheme {
 
     public static final RedlineTheme REDLINE_CRIMSON = new RedlineTheme(
             "redline_crimson", "REDLINE NEON", "Obsidian deck · Hyper crimson · Amber/Cyan pulse",
-            0xFF040407, 0xFF07070D, 0xFF101018, 0xFF330C16, 0xFF282032,
-            0xFF171522, 0xFFFF173A, 0xFFFFFFFF,
-            0xFFF6F6FC, 0xFFFFB000, 0xFFFF1E42, 0xFF00F0FF,
+            0xFF040407, 0xFF07070D, 0xFF101018, 0xFF22070F, 0xFF2A2236,
+            0xFF171522, 0xFFD80E2F, 0xFFFFFFFF,
+            0xFFF6F6FC, 0xFFFFB000, 0xFFEB183C, 0xFF00F0FF,
             0xFFFFD6DF, 0xFF1A0910, 0xFF2A1822, 0xFF13111C, 0xFFF2F2FA
     );
 
     public static final RedlineTheme SITH_LORD = new RedlineTheme(
             "sith_lord", "SITH PLASMA", "Pure AMOLED #000 · Saber scarlet · Molten core",
-            0xFF000000, 0xFF060102, 0xFF0D0709, 0xFF3D060D, 0xFF331118,
-            0xFF180A0E, 0xFFE50920, 0xFFFFFFFF,
-            0xFFFFF2F4, 0xFFFF5E2B, 0xFFFF0A26, 0xFFFF7A00,
+            0xFF000000, 0xFF060102, 0xFF0D0709, 0xFF210409, 0xFF36121A,
+            0xFF180A0E, 0xFFD6081E, 0xFFFFFFFF,
+            0xFFFFF2F4, 0xFFFF6B38, 0xFFEC162C, 0xFFFF851A,
             0xFFFFCDD2, 0xFF1E0509, 0xFF2E0D14, 0xFF14080B, 0xFFFFE5E8
     );
 
     public static final RedlineTheme CYBER_PULSE = new RedlineTheme(
             "cyber_pulse", "CYBER PULSE", "Deep void · Hot neon magenta · Electric cyan",
-            0xFF03040A, 0xFF070814, 0xFF0F1020, 0xFF2D0D2E, 0xFF242444,
-            0xFF16162E, 0xFFFF1E8E, 0xFFFFFFFF,
-            0xFFF4F6FF, 0xFF00F0FF, 0xFFFF2A9D, 0xFF00F5FF,
+            0xFF03040A, 0xFF070814, 0xFF0F1020, 0xFF210724, 0xFF262648,
+            0xFF16162E, 0xFFD10B70, 0xFFFFFFFF,
+            0xFFF4F6FF, 0xFF00F0FF, 0xFFE61882, 0xFF00F5FF,
             0xFFE0FCFF, 0xFF180A22, 0xFF251A3B, 0xFF121226, 0xFFEDF0FF
     );
 
     public static final RedlineTheme AMBER_TERMINAL = new RedlineTheme(
             "amber_terminal", "AMBER CRT", "Pitch black · Phosphor amber · Overdrive red",
-            0xFF040402, 0xFF0A0804, 0xFF13100A, 0xFF362407, 0xFF362B14,
+            0xFF040402, 0xFF0A0804, 0xFF13100A, 0xFF2B1C06, 0xFF362B14,
             0xFF1B160D, 0xFFFFA800, 0xFF080500,
-            0xFFFFF3D6, 0xFFFFB82E, 0xFFFFB000, 0xFFFF3B30,
+            0xFFFFF3D6, 0xFFFFB82E, 0xFFFFB000, 0xFFFF5A47,
             0xFFFFF0BF, 0xFF221806, 0xFF33260F, 0xFF17130B, 0xFFFFE8B5
     );
 
@@ -97,9 +97,9 @@ public final class RedlineTheme {
 
     public static final RedlineTheme STEALTH_OBSIDIAN = new RedlineTheme(
             "stealth_obsidian", "STEALTH OPS", "Pitch black · Tactical steel · Surgical crimson",
-            0xFF000000, 0xFF040406, 0xFF0E0E12, 0xFF221419, 0xFF1F1F2B,
-            0xFF15151D, 0xFF22222E, 0xFFFF2A3C,
-            0xFFEAEAF2, 0xFF7D8299, 0xFFFF2A3C, 0xFFFFB000,
+            0xFF000000, 0xFF040406, 0xFF0E0E12, 0xFF1D0E14, 0xFF242434,
+            0xFF15151D, 0xFF262634, 0xFFFFFFFF,
+            0xFFEAEAF2, 0xFF989DB5, 0xFFEB1E38, 0xFFFFB000,
             0xFFFFD0D6, 0xFF15151E, 0xFF1C1C26, 0xFF111118, 0xFFE0E0EC
     );
 

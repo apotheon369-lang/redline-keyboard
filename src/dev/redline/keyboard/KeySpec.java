@@ -1,6 +1,9 @@
 package dev.redline.keyboard;
 
 import android.graphics.RectF;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 /**
  * Represents a single rendered key cap on the keyboard canvas.
@@ -34,6 +37,7 @@ public final class KeySpec {
 
     public final int code;          // Unicode char code (>0) or special negative code
     public final String label;      // Display text
+    public final String upperLabel; // Precomputed uppercase display text (zero alloc in onDraw)
     public final String altText;    // Swipe-up / primary long-press text (shown in corner)
     public final String[] popups;   // Sliding long-press popup choices (first is altText)
     public final float weight;      // Relative horizontal width weight within row
@@ -47,7 +51,10 @@ public final class KeySpec {
     public KeySpec(int code, String label, String altText, String[] popups,
                    float weight, boolean special, boolean repeatable) {
         this.code = code;
-        this.label = label;
+        this.label = label != null ? label : "";
+        this.upperLabel = (code >= 'a' && code <= 'z')
+                ? this.label.toUpperCase(Locale.ROOT)
+                : this.label;
         this.altText = altText;
         this.popups = popups;
         this.weight = weight;
@@ -56,55 +63,48 @@ public final class KeySpec {
     }
 
     public static KeySpec letter(char ch, String alt, String... extraPopups) {
-        String[] pop = null;
-        if (alt != null || (extraPopups != null && extraPopups.length > 0)) {
-            int n = (alt != null ? 1 : 0) + (extraPopups != null ? extraPopups.length : 0);
-            pop = new String[n];
-            int idx = 0;
-            if (alt != null) pop[idx++] = alt;
-            if (extraPopups != null) {
-                for (String s : extraPopups) pop[idx++] = s;
-            }
-        }
-        return new KeySpec(ch, String.valueOf(ch), alt, pop, 1.0f, false, false);
+        return new KeySpec(ch, String.valueOf(ch), alt, buildPopups(alt, extraPopups), 1.0f, false, false);
     }
 
     public static KeySpec sym(String text, String alt, String... extraPopups) {
-        int code = text.length() == 1 ? text.charAt(0) : 0;
-        String[] pop = null;
-        if (alt != null || (extraPopups != null && extraPopups.length > 0)) {
-            int n = (alt != null ? 1 : 0) + (extraPopups != null ? extraPopups.length : 0);
-            pop = new String[n];
-            int idx = 0;
-            if (alt != null) pop[idx++] = alt;
-            if (extraPopups != null) {
-                for (String s : extraPopups) pop[idx++] = s;
-            }
-        }
-        return new KeySpec(code, text, alt, pop, 1.0f, false, false);
+        int code = text != null && text.length() == 1 ? text.charAt(0) : 0;
+        return new KeySpec(code, text, alt, buildPopups(alt, extraPopups), 1.0f, false, false);
     }
 
     public static KeySpec symWeighted(String text, String alt, float weight, boolean special, String... extraPopups) {
-        int code = text.length() == 1 ? text.charAt(0) : 0;
-        String[] pop = null;
-        if (alt != null || (extraPopups != null && extraPopups.length > 0)) {
-            int n = (alt != null ? 1 : 0) + (extraPopups != null ? extraPopups.length : 0);
-            pop = new String[n];
-            int idx = 0;
-            if (alt != null) pop[idx++] = alt;
-            if (extraPopups != null) {
-                for (String s : extraPopups) pop[idx++] = s;
-            }
-        }
-        return new KeySpec(code, text, alt, pop, weight, special, false);
+        int code = text != null && text.length() == 1 ? text.charAt(0) : 0;
+        return new KeySpec(code, text, alt, buildPopups(alt, extraPopups), weight, special, false);
     }
 
     public static KeySpec special(int code, String label, String alt, float weight, boolean repeatable) {
-        String[] pop = alt != null ? new String[]{alt} : null;
+        String[] pop = (alt != null && !alt.isEmpty()) ? new String[]{alt} : null;
         return new KeySpec(code, label, alt, pop, weight, true, repeatable);
+    }
+
+    private static String[] buildPopups(String alt, String[] extraPopups) {
+        boolean hasAlt = alt != null && !alt.isEmpty();
+        boolean hasExtra = extraPopups != null && extraPopups.length > 0;
+        if (!hasAlt && !hasExtra) return null;
+
+        List<String> list = new ArrayList<>((hasAlt ? 1 : 0) + (hasExtra ? extraPopups.length : 0));
+        if (hasAlt) {
+            list.add(alt);
+        }
+        if (hasExtra) {
+            for (String s : extraPopups) {
+                if (s != null && !s.isEmpty() && !list.contains(s)) {
+                    list.add(s);
+                }
+            }
+        }
+        return list.isEmpty() ? null : list.toArray(new String[0]);
     }
 
     public boolean isLetter() {
         return code >= 'a' && code <= 'z';
+    }
+
+    public boolean isPrintable() {
+        return code >= 0 && code != CODE_SPACE;
     }
 }

@@ -5,9 +5,12 @@ import android.content.SharedPreferences;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * Local-only SharedPreferences store for Redline Keyboard v2.
+ * Includes corrupt-preference type recovery, strict range clamping, and live listener hooks.
  */
 public final class RedlinePrefs {
     private static final String PREFS_NAME = "redline_keyboard_prefs";
@@ -17,7 +20,7 @@ public final class RedlinePrefs {
     public static final String KEY_CUSTOM_FONT_NAME = "custom_font_name";
     public static final String KEY_FONT_SCALE_PCT = "font_scale_pct";     // 80..135 (default 105)
     public static final String KEY_BOLD_KEYS = "bold_keys";               // default true
-    public static final String KEY_NEON_INTENSITY = "neon_intensity";     // 0..100 (default 80)
+    public static final String KEY_NEON_INTENSITY = "neon_intensity";     // 0..100 (default 82)
     public static final String KEY_SWIPE_TYPING = "swipe_typing";         // default true
     public static final String KEY_AUTO_CORRECT = "auto_correct";         // default true
     public static final String KEY_NEXT_WORD = "next_word_predict";       // default true
@@ -37,9 +40,14 @@ public final class RedlinePrefs {
     public static final String KEY_HAPTIC_MS = "haptic_ms";               // 0..35 (default 12)
     public static final String KEY_KEY_RADIUS_DP = "key_radius_dp";       // 2..14 (default 6)
     public static final String KEY_SNIPPETS = "custom_snippets_v1";
+    public static final String KEY_INCOGNITO = "incognito_always";         // default false
+    public static final String KEY_DEVBAR_FONT = "devbar_font";            // "" keyboard | "pixel" | "custom"
+    public static final String KEY_DEVBAR_FONT_NAME = "devbar_font_name";  // display name of the imported font
     public static final String KEY_PINNED_CLIPS = "pinned_clips_v1";
+    public static final String KEY_MIC_PERM_ASKED = "mic_perm_asked";
 
     private static final String SEP = "\u001F";
+    private static final Pattern SEP_PATTERN = Pattern.compile(Pattern.quote(SEP));
 
     private static final String[] DEFAULT_SNIPPETS = new String[]{
             "sudo ",
@@ -53,41 +61,81 @@ public final class RedlinePrefs {
             "#!/usr/bin/env bash\n",
             "https://",
             "127.0.0.1:",
-            "¯\\_(ツ)_/¯"
+            ";shrug ¯\\_(ツ)_/¯",
+            ";lh 127.0.0.1:"
     };
 
     private final SharedPreferences sp;
 
     public RedlinePrefs(Context ctx) {
-        this.sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        Context app = ctx.getApplicationContext();
+        this.sp = (app != null ? app : ctx).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public void registerListener(SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        if (listener != null) {
+            sp.registerOnSharedPreferenceChangeListener(listener);
+        }
+    }
+
+    public void unregisterListener(SharedPreferences.OnSharedPreferenceChangeListener listener) {
+        if (listener != null) {
+            sp.unregisterOnSharedPreferenceChangeListener(listener);
+        }
     }
 
     public RedlineTheme getTheme() {
-        return RedlineTheme.byId(sp.getString(KEY_THEME, RedlineTheme.REDLINE_CRIMSON.id));
+        return RedlineTheme.byId(safeGetString(KEY_THEME, RedlineTheme.REDLINE_CRIMSON.id));
     }
 
     public void setThemeId(String id) {
-        sp.edit().putString(KEY_THEME, id).apply();
+        String valid = RedlineTheme.byId(id).id;
+        sp.edit().putString(KEY_THEME, valid).apply();
     }
 
     public String getFontId() {
-        return sp.getString(KEY_FONT, RedlineFonts.ID_RAJDHANI);
+        String id = safeGetString(KEY_FONT, RedlineFonts.ID_RAJDHANI);
+        return (id == null || id.isEmpty()) ? RedlineFonts.ID_RAJDHANI : id;
     }
 
     public void setFontId(String id) {
-        sp.edit().putString(KEY_FONT, id).apply();
+        String safe = (id == null || id.isEmpty()) ? RedlineFonts.ID_RAJDHANI : id;
+        sp.edit().putString(KEY_FONT, safe).apply();
+    }
+
+    public String getDevBarFont() {
+        String v = safeGetString(KEY_DEVBAR_FONT, "");
+        return v == null ? "" : v;
+    }
+
+    public void setDevBarFont(String v) {
+        sp.edit().putString(KEY_DEVBAR_FONT, v == null ? "" : v).apply();
+    }
+
+    public String getDevBarFontName() {
+        String n = safeGetString(KEY_DEVBAR_FONT_NAME, "");
+        return n == null ? "" : n.trim();
+    }
+
+    public void setDevBarFontName(String name) {
+        String safe = name == null ? "" : name.trim();
+        if (safe.length() > 48) safe = safe.substring(0, 48);
+        sp.edit().putString(KEY_DEVBAR_FONT_NAME, safe).apply();
     }
 
     public String getCustomFontName() {
-        return sp.getString(KEY_CUSTOM_FONT_NAME, "Custom Font");
+        String name = safeGetString(KEY_CUSTOM_FONT_NAME, "Custom Font");
+        return (name == null || name.trim().isEmpty()) ? "Custom Font" : name;
     }
 
     public void setCustomFontName(String name) {
-        sp.edit().putString(KEY_CUSTOM_FONT_NAME, name).apply();
+        String safe = (name == null || name.trim().isEmpty()) ? "Custom Font" : name.trim();
+        if (safe.length() > 48) safe = safe.substring(0, 48);
+        sp.edit().putString(KEY_CUSTOM_FONT_NAME, safe).apply();
     }
 
     public int getFontScalePct() {
-        return clamp(sp.getInt(KEY_FONT_SCALE_PCT, 105), 80, 135);
+        return clamp(safeGetInt(KEY_FONT_SCALE_PCT, 105), 80, 135);
     }
 
     public void setFontScalePct(int pct) {
@@ -95,7 +143,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isBoldKeys() {
-        return sp.getBoolean(KEY_BOLD_KEYS, true);
+        return safeGetBoolean(KEY_BOLD_KEYS, true);
     }
 
     public void setBoldKeys(boolean v) {
@@ -103,7 +151,7 @@ public final class RedlinePrefs {
     }
 
     public int getNeonIntensity() {
-        return clamp(sp.getInt(KEY_NEON_INTENSITY, 82), 0, 100);
+        return clamp(safeGetInt(KEY_NEON_INTENSITY, 82), 0, 100);
     }
 
     public void setNeonIntensity(int v) {
@@ -111,7 +159,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isSwipeTypingEnabled() {
-        return sp.getBoolean(KEY_SWIPE_TYPING, true);
+        return safeGetBoolean(KEY_SWIPE_TYPING, true);
     }
 
     public void setSwipeTypingEnabled(boolean v) {
@@ -119,7 +167,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isAutoCorrectEnabled() {
-        return sp.getBoolean(KEY_AUTO_CORRECT, true);
+        return safeGetBoolean(KEY_AUTO_CORRECT, true);
     }
 
     public void setAutoCorrectEnabled(boolean v) {
@@ -127,7 +175,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isNextWordEnabled() {
-        return sp.getBoolean(KEY_NEXT_WORD, true);
+        return safeGetBoolean(KEY_NEXT_WORD, true);
     }
 
     public void setNextWordEnabled(boolean v) {
@@ -135,7 +183,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isVoiceOfflineOnly() {
-        return sp.getBoolean(KEY_VOICE_OFFLINE, false);
+        return safeGetBoolean(KEY_VOICE_OFFLINE, false);
     }
 
     public void setVoiceOfflineOnly(boolean v) {
@@ -143,7 +191,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isVoiceSmartPunct() {
-        return sp.getBoolean(KEY_VOICE_SMART_PUNCT, true);
+        return safeGetBoolean(KEY_VOICE_SMART_PUNCT, true);
     }
 
     public void setVoiceSmartPunct(boolean v) {
@@ -151,7 +199,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isVoiceForegroundMode() {
-        return sp.getBoolean(KEY_VOICE_FG_MODE, false);
+        return safeGetBoolean(KEY_VOICE_FG_MODE, false);
     }
 
     public void setVoiceForegroundMode(boolean v) {
@@ -159,7 +207,7 @@ public final class RedlinePrefs {
     }
 
     public int getHeightPct() {
-        return clamp(sp.getInt(KEY_HEIGHT_PCT, 104), 85, 130);
+        return clamp(safeGetInt(KEY_HEIGHT_PCT, 104), 85, 130);
     }
 
     public void setHeightPct(int pct) {
@@ -167,7 +215,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isNumberRowEnabled() {
-        return sp.getBoolean(KEY_NUMBER_ROW, true);
+        return safeGetBoolean(KEY_NUMBER_ROW, true);
     }
 
     public void setNumberRowEnabled(boolean v) {
@@ -175,7 +223,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isDevBarDefault() {
-        return sp.getBoolean(KEY_DEV_BAR_DEFAULT, false);
+        return safeGetBoolean(KEY_DEV_BAR_DEFAULT, false);
     }
 
     public void setDevBarDefault(boolean v) {
@@ -183,7 +231,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isAutoDevTermux() {
-        return sp.getBoolean(KEY_AUTO_DEV_TERMUX, true);
+        return safeGetBoolean(KEY_AUTO_DEV_TERMUX, true);
     }
 
     public void setAutoDevTermux(boolean v) {
@@ -191,7 +239,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isSwipeUpSymEnabled() {
-        return sp.getBoolean(KEY_SWIPE_UP_SYM, true);
+        return safeGetBoolean(KEY_SWIPE_UP_SYM, true);
     }
 
     public void setSwipeUpSymEnabled(boolean v) {
@@ -199,15 +247,43 @@ public final class RedlinePrefs {
     }
 
     public boolean isSpaceCursorEnabled() {
-        return sp.getBoolean(KEY_SPACE_CURSOR, true);
+        return safeGetBoolean(KEY_SPACE_CURSOR, true);
     }
 
     public void setSpaceCursorEnabled(boolean v) {
         sp.edit().putBoolean(KEY_SPACE_CURSOR, v).apply();
     }
 
+    public boolean isIncognitoAlways() {
+        return safeGetBoolean(KEY_INCOGNITO, false);
+    }
+
+    public void setIncognitoAlways(boolean v) {
+        sp.edit().putBoolean(KEY_INCOGNITO, v).apply();
+    }
+
+    /**
+     * ◈ Text shortcuts: a snippet written ";key text…" expands when you type ;key then Space.
+     * key = 1..16 letters/digits. Returns the lower-case key, or null for a plain snippet.
+     */
+    public static String snippetTrigger(String s) {
+        if (s == null || s.length() < 3 || s.charAt(0) != ';') return null;
+        int sp = s.indexOf(' ');
+        if (sp < 2 || sp > 17 || sp == s.length() - 1) return null;
+        for (int i = 1; i < sp; i++) {
+            if (!Character.isLetterOrDigit(s.charAt(i))) return null;
+        }
+        return s.substring(1, sp).toLowerCase(Locale.US);
+    }
+
+    /** The text a snippet inserts (its body, without any ";key " trigger prefix). */
+    public static String snippetBody(String s) {
+        String k = snippetTrigger(s);
+        return k == null ? s : s.substring(k.length() + 2);
+    }
+
     public boolean isDoubleSpaceDotEnabled() {
-        return sp.getBoolean(KEY_DOUBLE_SPACE_DOT, true);
+        return safeGetBoolean(KEY_DOUBLE_SPACE_DOT, true);
     }
 
     public void setDoubleSpaceDotEnabled(boolean v) {
@@ -215,7 +291,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isAutoCapsEnabled() {
-        return sp.getBoolean(KEY_AUTO_CAPS, true);
+        return safeGetBoolean(KEY_AUTO_CAPS, true);
     }
 
     public void setAutoCapsEnabled(boolean v) {
@@ -223,7 +299,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isSuggestionsEnabled() {
-        return sp.getBoolean(KEY_SUGGESTIONS, true);
+        return safeGetBoolean(KEY_SUGGESTIONS, true);
     }
 
     public void setSuggestionsEnabled(boolean v) {
@@ -231,7 +307,7 @@ public final class RedlinePrefs {
     }
 
     public boolean isKeyPopupEnabled() {
-        return sp.getBoolean(KEY_KEY_POPUP, true);
+        return safeGetBoolean(KEY_KEY_POPUP, true);
     }
 
     public void setKeyPopupEnabled(boolean v) {
@@ -239,7 +315,7 @@ public final class RedlinePrefs {
     }
 
     public int getHapticMs() {
-        return clamp(sp.getInt(KEY_HAPTIC_MS, 12), 0, 35);
+        return clamp(safeGetInt(KEY_HAPTIC_MS, 12), 0, 35);
     }
 
     public void setHapticMs(int ms) {
@@ -247,39 +323,62 @@ public final class RedlinePrefs {
     }
 
     public int getKeyRadiusDp() {
-        return clamp(sp.getInt(KEY_KEY_RADIUS_DP, 6), 2, 14);
+        return clamp(safeGetInt(KEY_KEY_RADIUS_DP, 6), 2, 14);
     }
 
     public void setKeyRadiusDp(int dp) {
         sp.edit().putInt(KEY_KEY_RADIUS_DP, clamp(dp, 2, 14)).apply();
     }
 
+    public boolean wasMicPermissionAsked() {
+        return safeGetBoolean(KEY_MIC_PERM_ASKED, false);
+    }
+
+    public void setMicPermissionAsked(boolean asked) {
+        sp.edit().putBoolean(KEY_MIC_PERM_ASKED, asked).apply();
+    }
+
     public List<String> getSnippets() {
-        String raw = sp.getString(KEY_SNIPPETS, null);
-        if (raw == null || raw.isEmpty()) {
+        String raw = safeGetString(KEY_SNIPPETS, null);
+        if (raw == null) {
             return new ArrayList<>(Arrays.asList(DEFAULT_SNIPPETS));
         }
         List<String> out = new ArrayList<>();
-        for (String part : raw.split(SEP)) {
-            if (!part.isEmpty()) out.add(part);
+        if (!raw.isEmpty()) {
+            for (String part : SEP_PATTERN.split(raw, -1)) {
+                if (!part.isEmpty()) out.add(part);
+            }
         }
         return out;
     }
 
     public void setSnippets(List<String> snippets) {
+        if (snippets == null) {
+            sp.edit().putString(KEY_SNIPPETS, "").apply();
+            return;
+        }
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < snippets.size(); i++) {
-            if (i > 0) sb.append(SEP);
-            sb.append(snippets.get(i).replace(SEP, ""));
+        boolean first = true;
+        for (String item : snippets) {
+            if (item == null) continue;
+            String clean = item.replace(SEP, "");
+            if (clean.isEmpty()) continue;
+            if (!first) sb.append(SEP);
+            sb.append(clean);
+            first = false;
         }
         sp.edit().putString(KEY_SNIPPETS, sb.toString()).apply();
     }
 
+    public void resetDefaultSnippets() {
+        sp.edit().remove(KEY_SNIPPETS).apply();
+    }
+
     public List<String> getPinnedClips() {
-        String raw = sp.getString(KEY_PINNED_CLIPS, "");
+        String raw = safeGetString(KEY_PINNED_CLIPS, "");
         List<String> out = new ArrayList<>();
         if (raw != null && !raw.isEmpty()) {
-            for (String part : raw.split(SEP)) {
+            for (String part : SEP_PATTERN.split(raw, -1)) {
                 if (!part.isEmpty()) out.add(part);
             }
         }
@@ -287,12 +386,54 @@ public final class RedlinePrefs {
     }
 
     public void setPinnedClips(List<String> clips) {
+        if (clips == null) {
+            sp.edit().putString(KEY_PINNED_CLIPS, "").apply();
+            return;
+        }
         StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < clips.size(); i++) {
-            if (i > 0) sb.append(SEP);
-            sb.append(clips.get(i).replace(SEP, ""));
+        boolean first = true;
+        for (String item : clips) {
+            if (item == null) continue;
+            String clean = item.replace(SEP, "");
+            if (clean.isEmpty()) continue;
+            if (!first) sb.append(SEP);
+            sb.append(clean);
+            first = false;
         }
         sp.edit().putString(KEY_PINNED_CLIPS, sb.toString()).apply();
+    }
+
+    private int safeGetInt(String key, int defVal) {
+        try {
+            return sp.getInt(key, defVal);
+        } catch (ClassCastException e) {
+            sp.edit().remove(key).apply();
+            return defVal;
+        } catch (Throwable t) {
+            return defVal;
+        }
+    }
+
+    private boolean safeGetBoolean(String key, boolean defVal) {
+        try {
+            return sp.getBoolean(key, defVal);
+        } catch (ClassCastException e) {
+            sp.edit().remove(key).apply();
+            return defVal;
+        } catch (Throwable t) {
+            return defVal;
+        }
+    }
+
+    private String safeGetString(String key, String defVal) {
+        try {
+            return sp.getString(key, defVal);
+        } catch (ClassCastException e) {
+            sp.edit().remove(key).apply();
+            return defVal;
+        } catch (Throwable t) {
+            return defVal;
+        }
     }
 
     private static int clamp(int v, int lo, int hi) {

@@ -4,10 +4,15 @@
         <item name="android:windowBackground">#050507</item>
         <item name="android:statusBarColor">#050507</item>
         <item name="android:navigationBarColor">#050507</item>
-        <item name="android:colorAccent">#FF2A3C</item>
-        <item name="android:colorPrimary">#FF2A3C</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:colorAccent">#EB183C</item>
+        <item name="android:colorPrimary">#EB183C</item>
         <item name="android:colorPrimaryDark">#050507</item>
         <item name="android:textColorPrimary">#F2F2F7</item>
-        <item name="android:textColorSecondary">#8E92A4</item>
+        <item name="android:textColorSecondary">#9EA3B8</item>
+        <item name="android:textColorHint">#8E93AB</item>
     </style>
 </resources>
