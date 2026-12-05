@@ -1,25 +1,55 @@
 package dev.redline.keyboard;
 
+import android.graphics.Paint;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 
 /**
- * Clean, responsive layouts for QWERTY, SYM1, SYM2, NUMPAD, and the Dev/Terminal bar.
+ * Clean, responsive layouts for QWERTY, SYM1, SYM2, NUMPAD, occult scripts, and the Dev/Terminal bar.
  */
 public final class KeyboardLayouts {
+
+    public static final int ALPHA_STANDARD = 0;
+    public static final int ALPHA_URL = 1;
+    public static final int ALPHA_EMAIL = 2;
 
     public enum Layer {
         ALPHA,
         SYM1,
         SYM2,
-        NUMPAD
+        NUMPAD,
+        ENOCHIAN,
+        RLYEH
     }
 
+    // Lazily cached immutable layout prototypes (cloned into fresh KeySpecs with clean RectFs)
+    private static final KeySpec[][][][] ALPHA_CACHE = new KeySpec[2][3][][];
+    private static volatile KeySpec[][] SYM1_CACHE;
+    private static volatile KeySpec[][] SYM2_CACHE;
+    private static volatile KeySpec[][] NUMPAD_CACHE;
+    private static volatile KeySpec[][] ENOCHIAN_CACHE;
+    private static volatile KeySpec[][] RLYEH_CACHE;
+    private static volatile KeySpec[] DEVBAR_CACHE;
+
     public static List<List<KeySpec>> buildAlpha(boolean includeNumberRow, boolean isUrlOrEmail) {
-        List<List<KeySpec>> rows = new ArrayList<>();
+        return buildAlpha(includeNumberRow, isUrlOrEmail ? ALPHA_URL : ALPHA_STANDARD);
+    }
+
+    public static List<List<KeySpec>> buildAlpha(boolean includeNumberRow, int variant) {
+        int numIdx = includeNumberRow ? 1 : 0;
+        int safeVar = (variant >= ALPHA_STANDARD && variant <= ALPHA_EMAIL) ? variant : ALPHA_STANDARD;
+        KeySpec[][] proto = ALPHA_CACHE[numIdx][safeVar];
+        if (proto == null) {
+            proto = createAlphaPrototype(includeNumberRow, safeVar);
+            ALPHA_CACHE[numIdx][safeVar] = proto;
+        }
+        return cloneRows(proto);
+    }
+
+    private static KeySpec[][] createAlphaPrototype(boolean includeNumberRow, int variant) {
+        List<KeySpec[]> rows = new ArrayList<>(includeNumberRow ? 5 : 4);
         if (includeNumberRow) {
-            rows.add(Arrays.asList(
+            rows.add(new KeySpec[]{
                     KeySpec.sym("1", "!", "¹", "½"),
                     KeySpec.sym("2", "@", "²", "⅔"),
                     KeySpec.sym("3", "#", "³", "¾"),
@@ -30,12 +60,12 @@ public final class KeyboardLayouts {
                     KeySpec.sym("8", "*", "•", "×"),
                     KeySpec.sym("9", "(", "[", "{"),
                     KeySpec.sym("0", ")", "]", "}", "°")
-            ));
+            });
         }
 
         // Top letter row: if number row is hidden, top-row alts are 1..0; otherwise dev symbols!
         if (!includeNumberRow) {
-            rows.add(Arrays.asList(
+            rows.add(new KeySpec[]{
                     KeySpec.letter('q', "1", "!"),
                     KeySpec.letter('w', "2", "@"),
                     KeySpec.letter('e', "3", "é", "è", "ê", "ë"),
@@ -46,9 +76,9 @@ public final class KeyboardLayouts {
                     KeySpec.letter('i', "8", "*", "í", "ì", "î", "ï"),
                     KeySpec.letter('o', "9", "(", "ó", "ò", "ô", "ö", "ø"),
                     KeySpec.letter('p', "0", ")")
-            ));
+            });
         } else {
-            rows.add(Arrays.asList(
+            rows.add(new KeySpec[]{
                     KeySpec.letter('q', "~", "`"),
                     KeySpec.letter('w', "\\", "|"),
                     KeySpec.letter('e', "=", "é", "è", "ê", "ë"),
@@ -59,11 +89,11 @@ public final class KeyboardLayouts {
                     KeySpec.letter('i', "<", "í", "ì", "î", "ï"),
                     KeySpec.letter('o', ">", "ó", "ò", "ô", "ö", "ø"),
                     KeySpec.letter('p', "/", "?")
-            ));
+            });
         }
 
         // Home row (classic quick-symbol mapping + accents)
-        rows.add(Arrays.asList(
+        rows.add(new KeySpec[]{
                 KeySpec.letter('a', "@", "á", "à", "â", "ä", "ã", "æ"),
                 KeySpec.letter('s', "#", "ß", "§", "$"),
                 KeySpec.letter('d', "$", "€", "£"),
@@ -73,10 +103,10 @@ public final class KeyboardLayouts {
                 KeySpec.letter('j', "+", "±"),
                 KeySpec.letter('k', "(", "[", "{"),
                 KeySpec.letter('l', ")", "]", "}")
-        ));
+        });
 
         // Bottom letter row
-        rows.add(Arrays.asList(
+        rows.add(new KeySpec[]{
                 KeySpec.special(KeySpec.CODE_SHIFT, "⇧", null, 1.48f, false),
                 KeySpec.letter('z', "*", "•"),
                 KeySpec.letter('x', "\"", "«", "»"),
@@ -86,129 +116,344 @@ public final class KeyboardLayouts {
                 KeySpec.letter('n', "!", "ñ", "¡"),
                 KeySpec.letter('m', "?", "¿"),
                 KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 1.48f, true)
-        ));
+        });
 
-        // Spacebar row
-        KeySpec leftPunct = isUrlOrEmail
-                ? KeySpec.symWeighted("/", "@", 1.0f, true, ".", "-", "_")
-                : KeySpec.symWeighted(",", "/", 1.0f, true, ";", ":", "-", "_", "(", ")");
-        KeySpec rightPunct = isUrlOrEmail
-                ? KeySpec.symWeighted(".", ".com", 1.0f, true, ".org", ".io", ".dev", ".net", "/")
-                : KeySpec.symWeighted(".", "?", 1.0f, true, "!", ",", ":", ";", "...", "'", "\"", "/");
+        // Spacebar row tailored by ALPHA_STANDARD / ALPHA_URL / ALPHA_EMAIL
+        KeySpec leftPunct;
+        KeySpec rightPunct;
+        if (variant == ALPHA_EMAIL) {
+            leftPunct = KeySpec.symWeighted("@", "_", 1.0f, true, "-", "+", ".", "/");
+            rightPunct = KeySpec.symWeighted(".", ".com", 1.0f, true, "@gmail.com", ".org", ".net", ".io", ".edu");
+        } else if (variant == ALPHA_URL) {
+            leftPunct = KeySpec.symWeighted("/", ":", 1.0f, true, "https://", "-", "_", "@", "?");
+            rightPunct = KeySpec.symWeighted(".", ".com", 1.0f, true, ".org", ".io", ".dev", ".net", "/");
+        } else {
+            leftPunct = KeySpec.symWeighted(",", "/", 1.0f, true, ";", ":", "-", "_", "(", ")");
+            rightPunct = KeySpec.symWeighted(".", "?", 1.0f, true, "!", ",", ":", ";", "...", "'", "\"", "/");
+        }
 
-        rows.add(Arrays.asList(
-                KeySpec.special(KeySpec.CODE_MODE_SYM1, "?123", "123", 1.45f, false),
+        rows.add(new KeySpec[]{
+                KeySpec.specialWithAltCode(KeySpec.CODE_MODE_SYM1, "?123", "123",
+                        KeySpec.CODE_MODE_NUMPAD, 1.45f, false),
                 leftPunct,
                 KeySpec.special(KeySpec.CODE_SPACE, "REDLINE", null, 4.7f, false),
                 rightPunct,
                 KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.65f, false)
-        ));
-        return rows;
+        });
+        return rows.toArray(new KeySpec[0][]);
     }
 
     public static List<List<KeySpec>> buildSym1() {
-        List<List<KeySpec>> rows = new ArrayList<>();
-        rows.add(Arrays.asList(
-                KeySpec.sym("1", "¹"), KeySpec.sym("2", "²"), KeySpec.sym("3", "³"),
-                KeySpec.sym("4", "¼"), KeySpec.sym("5", "½"), KeySpec.sym("6", "¾"),
-                KeySpec.sym("7", null), KeySpec.sym("8", "∞"), KeySpec.sym("9", null),
-                KeySpec.sym("0", "°")
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.sym("@", null), KeySpec.sym("#", "№"), KeySpec.sym("$", "€", "£", "¥", "₿"),
-                KeySpec.sym("_", "—"), KeySpec.sym("&", "§"), KeySpec.sym("-", "–", "—"),
-                KeySpec.sym("+", "±"), KeySpec.sym("(", "<", "{", "["), KeySpec.sym(")", ">", "}", "]"),
-                KeySpec.sym("/", "\\")
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.special(KeySpec.CODE_MODE_SYM2, "=\\<", null, 1.48f, false),
-                KeySpec.sym("*", "×", "•"), KeySpec.sym("\"", "«", "»"), KeySpec.sym("'", "`"),
-                KeySpec.sym(":", "::"), KeySpec.sym(";", null), KeySpec.sym("!", "¡"),
-                KeySpec.sym("?", "¿"),
-                KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 1.48f, true)
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.45f, false),
-                KeySpec.symWeighted(",", ";", 1.0f, true),
-                KeySpec.special(KeySpec.CODE_SPACE, "SPACE", null, 4.7f, false),
-                KeySpec.symWeighted(".", "...", 1.0f, true),
-                KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.65f, false)
-        ));
-        return rows;
+        KeySpec[][] proto = SYM1_CACHE;
+        if (proto == null) {
+            proto = new KeySpec[][]{
+                    {
+                            KeySpec.sym("1", "¹"), KeySpec.sym("2", "²"), KeySpec.sym("3", "³"),
+                            KeySpec.sym("4", "¼"), KeySpec.sym("5", "½"), KeySpec.sym("6", "¾"),
+                            KeySpec.sym("7", "№"), KeySpec.sym("8", "∞"), KeySpec.sym("9", "["),
+                            KeySpec.sym("0", "°", "]")
+                    },
+                    {
+                            KeySpec.sym("@", null), KeySpec.sym("#", "№"), KeySpec.sym("$", "€", "£", "¥", "₿"),
+                            KeySpec.sym("_", "—"), KeySpec.sym("&", "§"), KeySpec.sym("-", "–", "—"),
+                            KeySpec.sym("+", "±"), KeySpec.sym("=", "≠", "≈", "≡"),
+                            KeySpec.sym("(", "<", "{", "["), KeySpec.sym(")", ">", "}", "]")
+                    },
+                    {
+                            KeySpec.specialWithAltCode(KeySpec.CODE_MODE_SYM2, "=\\<", "123",
+                                    KeySpec.CODE_MODE_NUMPAD, 1.25f, false),
+                            KeySpec.sym("*", "×", "•"), KeySpec.sym("\"", "«", "»"), KeySpec.sym("'", "`"),
+                            KeySpec.sym(":", "::"), KeySpec.sym(";", null), KeySpec.sym("/", "\\"),
+                            KeySpec.sym("!", "¡"), KeySpec.sym("?", "¿"),
+                            KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 1.25f, true)
+                    },
+                    {
+                            KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.25f, false),
+                            KeySpec.special(KeySpec.CODE_MODE_NUMPAD, "123", null, 0.95f, false),
+                            KeySpec.symWeighted(",", ";", 0.9f, true, ":"),
+                            KeySpec.special(KeySpec.CODE_SPACE, "SPACE", null, 4.7f, false),
+                            KeySpec.symWeighted(".", "...", 0.9f, true, "/", "!", "?"),
+                            KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.3f, false)
+                    }
+            };
+            SYM1_CACHE = proto;
+        }
+        return cloneRows(proto);
+    }
+
+    // ------------------------------------------------------------ occult scripts (Sith Sanctum PUA)
+    // Enochian: 21 letters, Dee's order, U+E000+i. Swipe-up gives the Latin equivalent.
+    private static final String[] ENO_LATIN = {"b", "c", "g", "d", "f", "a", "e", "m", "i", "h", "l",
+            "p", "q", "n", "x", "o", "r", "z", "u", "s", "t"};
+    // R'lyehian: 24 letters U+E100+i, plus the Severing mark U+E118.
+    private static final String[] RLY_SOUND = {"a", "e", "i", "o", "u", "y", "b", "d", "f", "g", "gh", "h",
+            "k", "l", "m", "n", "ng", "p", "r", "s", "t", "th", "w", "z"};
+
+    public static boolean isEnochian(int cp) { return cp >= 0xE000 && cp <= 0xE014; }
+    public static boolean isRlyeh(int cp) { return cp >= 0xE100 && cp <= 0xE118; }
+
+    private static KeySpec pua(int cp, String latin) {
+        return new KeySpec(cp, new String(Character.toChars(cp)), latin, 0, new String[]{latin}, 1.0f, false, false);
+    }
+
+    public static List<List<KeySpec>> buildEnochian() {
+        KeySpec[][] proto = ENOCHIAN_CACHE;
+        if (proto == null) {
+            // Balanced 8.0f total weight across all 4 rows so every letter column aligns uniformly
+            KeySpec[] row0 = new KeySpec[8];
+            for (int i = 0; i < 8; i++) row0[i] = pua(0xE000 + i, ENO_LATIN[i]);
+            KeySpec[] row1 = new KeySpec[8];
+            for (int i = 0; i < 8; i++) row1[i] = pua(0xE000 + 8 + i, ENO_LATIN[8 + i]);
+            KeySpec[] row2 = new KeySpec[7];
+            row2[0] = KeySpec.special(KeySpec.CODE_MODE_RLYEH, "R'LY", null, 1.5f, false);
+            for (int i = 0; i < 5; i++) row2[i + 1] = pua(0xE000 + 16 + i, ENO_LATIN[16 + i]);
+            row2[6] = KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 1.5f, true);
+            KeySpec[] row3 = new KeySpec[]{
+                    KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.3f, false),
+                    KeySpec.symWeighted(",", ";", 0.85f, true),
+                    KeySpec.special(KeySpec.CODE_SPACE, "ENOCHIAN", null, 3.55f, false),
+                    KeySpec.symWeighted(".", ",", 0.85f, true, "?", "!"),
+                    KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.45f, false)
+            };
+            proto = new KeySpec[][]{row0, row1, row2, row3};
+            ENOCHIAN_CACHE = proto;
+        }
+        return cloneRows(proto);
+    }
+
+    public static List<List<KeySpec>> buildRlyeh() {
+        KeySpec[][] proto = RLYEH_CACHE;
+        if (proto == null) {
+            // Balanced 9.0f total weight across all 4 rows so every letter column aligns uniformly
+            KeySpec[] row0 = new KeySpec[9];
+            for (int i = 0; i < 9; i++) row0[i] = pua(0xE100 + i, RLY_SOUND[i]);
+            KeySpec[] row1 = new KeySpec[9];
+            for (int i = 0; i < 9; i++) row1[i] = pua(0xE100 + 9 + i, RLY_SOUND[9 + i]);
+            KeySpec[] row2 = new KeySpec[8];
+            row2[0] = KeySpec.special(KeySpec.CODE_MODE_ENOCHIAN, "ENO", null, 1.45f, false);
+            for (int i = 0; i < 6; i++) row2[i + 1] = pua(0xE100 + 18 + i, RLY_SOUND[18 + i]);
+            row2[7] = KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 1.55f, true);
+            KeySpec[] row3 = new KeySpec[]{
+                    KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.4f, false),
+                    pua(0xE118, "'"),
+                    KeySpec.special(KeySpec.CODE_SPACE, "R'LYEHIAN", null, 4.1f, false),
+                    KeySpec.symWeighted(".", ",", 1.0f, true, "?", "!"),
+                    KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.5f, false)
+            };
+            proto = new KeySpec[][]{row0, row1, row2, row3};
+            RLYEH_CACHE = proto;
+        }
+        return cloneRows(proto);
+    }
+
+    // ------------------------------------------------------------ full-keyboard script mode (toolbar toggle)
+    // The QWERTY alpha layer with every Latin letter swapped for its glyph, so muscle memory carries over.
+    public static final int SCRIPT_LATIN = 0;
+    public static final int SCRIPT_ENOCHIAN = 1;
+    public static final int SCRIPT_RLYEH = 2;
+    public static final String[] SCRIPT_NAMES = {"LATIN", "ENOCHIAN", "R'LYEHIAN"};
+
+    // a..z -> Enochian index (Dee's order). Sanctum's transliteration: c=k, g=j, i=y, u=v=w.
+    private static final int[] ENO_FOR_LATIN = {
+            5, 0, 1, 3, 6, 4, 2, 9, 8, 2, 1, 10, 7, 13, 15, 11, 12, 16, 19, 20, 18, 18, 18, 14, 8, 17};
+    // a..z -> R'lyehian index; x = Kth+Shog (two glyphs).
+    private static final int[] RLY_FOR_LATIN = {
+            0, 6, 12, 7, 1, 8, 9, 11, 2, 9, 12, 13, 14, 15, 3, 17, 12, 18, 19, 20, 4, 8, 22, -1, 5, 23};
+    private static final KeySpec[][][][][] SCRIPT_CACHE = new KeySpec[3][2][3][][];
+
+    public static String scriptGlyph(int script, char latin) {
+        int i = latin - 'a';
+        if (i < 0 || i >= 26) return null;
+        if (script == SCRIPT_ENOCHIAN) return new String(Character.toChars(0xE000 + ENO_FOR_LATIN[i]));
+        if (script == SCRIPT_RLYEH) {
+            if (RLY_FOR_LATIN[i] < 0) return new String(Character.toChars(0xE10C)) + new String(Character.toChars(0xE113));
+            return new String(Character.toChars(0xE100 + RLY_FOR_LATIN[i]));
+        }
+        return null;
+    }
+
+    /** Latin -> script, matching Sith Sanctum's translators (R'lyehian digraphs ph th gh sh fh ng, ' = Severing). */
+    public static String transliterate(int script, String latin) {
+        if (latin == null) return "";
+        String s = latin.toLowerCase(java.util.Locale.ROOT);
+        StringBuilder out = new StringBuilder(s.length() * 2);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (script == SCRIPT_RLYEH && i + 1 < s.length()) {
+                String two = s.substring(i, i + 2);
+                int d = -1;
+                switch (two) {
+                    case "ph": d = 0xE111; break;
+                    case "th": d = 0xE115; break;
+                    case "gh": d = 0xE10A; break;
+                    case "sh": d = 0xE113; break;
+                    case "fh": d = 0xE108; break;
+                    case "ng": d = 0xE110; break;
+                    default: break;
+                }
+                if (d > 0) { out.appendCodePoint(d); i++; continue; }
+            }
+            if (script == SCRIPT_RLYEH && (c == '\'' || c == '\u2019')) { out.appendCodePoint(0xE118); continue; }
+            String g = scriptGlyph(script, c);
+            out.append(g != null ? g : String.valueOf(c));
+        }
+        return out.toString();
+    }
+
+    private static String cp(int c) { return new String(Character.toChars(c)); }
+
+
+    public static List<List<KeySpec>> buildScriptAlpha(int script, boolean includeNumberRow, int variant) {
+        if (script != SCRIPT_ENOCHIAN && script != SCRIPT_RLYEH) return buildAlpha(includeNumberRow, variant);
+        int numIdx = includeNumberRow ? 1 : 0;
+        int safeVar = (variant >= ALPHA_STANDARD && variant <= ALPHA_EMAIL) ? variant : ALPHA_STANDARD;
+        KeySpec[][] proto = SCRIPT_CACHE[script][numIdx][safeVar];
+        if (proto == null) {
+            List<List<KeySpec>> latin = buildAlpha(includeNumberRow, safeVar);
+            proto = new KeySpec[latin.size()][];
+            for (int r = 0; r < latin.size(); r++) {
+                List<KeySpec> row = latin.get(r);
+                proto[r] = new KeySpec[row.size()];
+                for (int i = 0; i < row.size(); i++) {
+                    KeySpec k = row.get(i);
+                    proto[r][i] = k.isLetter() ? scriptKey(script, (char) k.code, k.weight)
+                            : (k.code == KeySpec.CODE_SPACE ? KeySpec.special(KeySpec.CODE_SPACE,
+                                    SCRIPT_NAMES[script], null, k.weight, false) : k);
+                }
+            }
+            SCRIPT_CACHE[script][numIdx][safeVar] = proto;
+        }
+        return cloneRows(proto);
+    }
+
+    private static KeySpec scriptKey(int script, char latin, float weight) {
+        String glyph = scriptGlyph(script, latin);
+        String l = String.valueOf(latin);
+        String[] popups;
+        if (script == SCRIPT_RLYEH) {
+            switch (latin) {
+                case 'g': popups = new String[]{l, cp(0xE10A), cp(0xE118)}; break;      // gh = Ghroth
+                case 'n': popups = new String[]{l, cp(0xE110), cp(0xE118)}; break;      // ng = Ngai
+                case 't': popups = new String[]{l, cp(0xE115), cp(0xE118)}; break;      // th = Thog
+                default:  popups = new String[]{l, cp(0xE118)}; break;                  // ' = Severing
+            }
+        } else {
+            popups = new String[]{l};
+        }
+        return new KeySpec(glyph.codePointAt(0), glyph, l, 0, popups, weight, false, false);
     }
 
     public static List<List<KeySpec>> buildSym2() {
-        List<List<KeySpec>> rows = new ArrayList<>();
-        rows.add(Arrays.asList(
-                KeySpec.sym("~", "≈"), KeySpec.sym("`", "☠", "☢", "☣"), KeySpec.sym("|", "¦", "║"),
-                KeySpec.sym("•", "◦", "◆", "★"), KeySpec.sym("√", "∞", "∑"), KeySpec.sym("π", "λ", "Ω", "Δ"),
-                KeySpec.sym("÷", "±"), KeySpec.sym("×", "✕", "†", "‡"), KeySpec.sym("§", "¶", "©", "®", "™"),
-                KeySpec.sym("Δ", "Ω", "Σ", "λ")
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.sym("£", "¢"), KeySpec.sym("€", "₿"), KeySpec.sym("¥", "₹", "₩"),
-                KeySpec.sym("^", "⌃"), KeySpec.sym("°", "℃", "℉"), KeySpec.sym("=", "≠", "≈", "≡", "=="),
-                KeySpec.sym("{", "⟨", "「", "【"), KeySpec.sym("}", "⟩", "」", "】"), KeySpec.sym("\\", "╱", "╲"),
-                KeySpec.sym("%", "‰")
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.special(KeySpec.CODE_MODE_SYM1, "?123", null, 1.48f, false),
-                KeySpec.sym("[", "«", "‹"), KeySpec.sym("]", "»", "›"), KeySpec.sym("<", "≤", "≪"),
-                KeySpec.sym(">", "≥", "≫"), KeySpec.sym("←", "↔", "⇐"), KeySpec.sym("→", "⇒", "➜", "➤"),
-                KeySpec.sym("⚡", "☠", "☢", "☣", "⚔", "★", "✓", "✗", "⌘"),
-                KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 1.48f, true)
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.45f, false),
-                KeySpec.symWeighted(",", "«", 1.0f, true, "‹", ";"),
-                KeySpec.special(KeySpec.CODE_SPACE, "SPACE", null, 4.7f, false),
-                KeySpec.symWeighted(".", "»", 1.0f, true, "›", "…"),
-                KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.65f, false)
-        ));
-        return rows;
+        KeySpec[][] proto = SYM2_CACHE;
+        if (proto == null) {
+            proto = new KeySpec[][]{
+                    {
+                            KeySpec.sym("~", "≈"), KeySpec.sym("`", "☠", "☢", "☣"), KeySpec.sym("|", "¦", "║"),
+                            KeySpec.sym("•", "◦", "◆", "★"), KeySpec.sym("√", "∞", "∑"), KeySpec.sym("π", "λ", "Ω", "Δ"),
+                            KeySpec.sym("÷", "±"), KeySpec.sym("×", "✕", "†", "‡"), KeySpec.sym("§", "¶", "©", "®", "™"),
+                            KeySpec.sym("Δ", "Ω", "Σ", "λ")
+                    },
+                    {
+                            KeySpec.sym("£", "¢"), KeySpec.sym("€", "₿"), KeySpec.sym("¥", "₹", "₩"),
+                            KeySpec.sym("^", "⌃"), KeySpec.sym("°", "℃", "℉"), KeySpec.sym("=", "≠", "≈", "≡", "=="),
+                            KeySpec.sym("{", "⟨", "「", "【"), KeySpec.sym("}", "⟩", "」", "】"), KeySpec.sym("\\", "╱", "╲"),
+                            KeySpec.sym("%", "‰")
+                    },
+                    {
+                            KeySpec.specialWithAltCode(KeySpec.CODE_MODE_SYM1, "?123", "123",
+                                    KeySpec.CODE_MODE_NUMPAD, 1.48f, false),
+                            KeySpec.sym("[", "«", "‹"), KeySpec.sym("]", "»", "›"), KeySpec.sym("<", "≤", "≪"),
+                            KeySpec.sym(">", "≥", "≫"), KeySpec.sym("←", "↔", "⇐"), KeySpec.sym("→", "⇒", "➜", "➤"),
+                            KeySpec.sym("⚡", "☠", "☢", "☣", "⚔", "★", "✓", "✗", "⌘"),
+                            KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 1.48f, true)
+                    },
+                    {
+                            KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.35f, false),
+                            KeySpec.special(KeySpec.CODE_MODE_ENOCHIAN, "ENO", null, 0.95f, false),
+                            KeySpec.special(KeySpec.CODE_MODE_RLYEH, "R'LY", null, 0.95f, false),
+                            KeySpec.special(KeySpec.CODE_SPACE, "SPACE", null, 3.9f, false),
+                            KeySpec.special(KeySpec.CODE_MODE_NUMPAD, "123", null, 1.05f, false),
+                            KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 1.6f, false)
+                    }
+            };
+            SYM2_CACHE = proto;
+        }
+        return cloneRows(proto);
     }
 
     public static List<List<KeySpec>> buildNumpad() {
-        List<List<KeySpec>> rows = new ArrayList<>();
-        rows.add(Arrays.asList(
-                KeySpec.sym("1", null), KeySpec.sym("2", null), KeySpec.sym("3", null),
-                KeySpec.symWeighted("-", "+", 0.9f, true, "*", "/", "=")
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.sym("4", null), KeySpec.sym("5", null), KeySpec.sym("6", null),
-                KeySpec.symWeighted("(", ")", 0.9f, true, "*", "#")
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.sym("7", null), KeySpec.sym("8", null), KeySpec.sym("9", null),
-                KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 0.9f, true)
-        ));
-        rows.add(Arrays.asList(
-                KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 1.0f, false),
-                KeySpec.sym("0", "+", "*", "#"),
-                KeySpec.sym(".", ",", ":", "-", "/"),
-                KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 0.9f, false)
-        ));
-        return rows;
+        KeySpec[][] proto = NUMPAD_CACHE;
+        if (proto == null) {
+            // 5-column aligned grid (4.8f weight per row): operators left, 1-9/0 center, Space/Del/Enter right
+            proto = new KeySpec[][]{
+                    {
+                            KeySpec.symWeighted("+", "=", 0.85f, true, "±", "%"),
+                            KeySpec.sym("1", null), KeySpec.sym("2", null), KeySpec.sym("3", null),
+                            KeySpec.symWeighted("-", "/", 0.95f, true, "—", "_")
+                    },
+                    {
+                            KeySpec.symWeighted("*", "/", 0.85f, true, "×", "÷"),
+                            KeySpec.sym("4", null), KeySpec.sym("5", null), KeySpec.sym("6", null),
+                            KeySpec.special(KeySpec.CODE_SPACE, "␣", null, 0.95f, false)
+                    },
+                    {
+                            KeySpec.symWeighted("#", "%", 0.85f, true, "$", "€", "£"),
+                            KeySpec.sym("7", null), KeySpec.sym("8", null), KeySpec.sym("9", null),
+                            KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, 0.95f, true)
+                    },
+                    {
+                            KeySpec.special(KeySpec.CODE_MODE_ALPHA, "ABC", null, 0.85f, false),
+                            KeySpec.symWeighted("(", "[", 0.5f, true, "{"),
+                            KeySpec.symWeighted(")", "]", 0.5f, true, "}"),
+                            KeySpec.sym("0", "+", "*", "#"),
+                            KeySpec.symWeighted(".", ",", 1.0f, true, ":", ";", "/"),
+                            KeySpec.special(KeySpec.CODE_ENTER, "↵", null, 0.95f, false)
+                    }
+            };
+            NUMPAD_CACHE = proto;
+        }
+        return cloneRows(proto);
     }
 
     public static List<KeySpec> buildDevBar() {
-        return Arrays.asList(
-                KeySpec.special(KeySpec.CODE_ESC, "ESC", null, 1.0f, false),
-                KeySpec.special(KeySpec.CODE_TAB, "TAB", null, 1.0f, false),
-                KeySpec.special(KeySpec.CODE_CTRL, "CTRL", null, 1.15f, false),
-                KeySpec.special(KeySpec.CODE_ALT, "ALT", null, 0.95f, false),
-                KeySpec.special(KeySpec.CODE_LEFT, "◀", null, 0.85f, true),
-                KeySpec.special(KeySpec.CODE_DOWN, "▼", null, 0.85f, true),
-                KeySpec.special(KeySpec.CODE_UP, "▲", null, 0.85f, true),
-                KeySpec.special(KeySpec.CODE_RIGHT, "▶", null, 0.85f, true),
-                KeySpec.special(KeySpec.CODE_HOME, "HM", null, 0.85f, false),
-                KeySpec.special(KeySpec.CODE_END, "END", null, 0.95f, false),
-                KeySpec.special(KeySpec.CODE_PASTE, "PST", null, 0.95f, false)
-        );
+        KeySpec[] proto = DEVBAR_CACHE;
+        if (proto == null) {
+            // 9 spacious ergonomic terminal keys with swipe-up alts on EVERY key
+            proto = new KeySpec[]{
+                    KeySpec.specialWithAltCode(KeySpec.CODE_ESC, "ESC", "^C", KeySpec.CODE_CTRL_C, 1.05f, false),
+                    KeySpec.specialWithAltCode(KeySpec.CODE_TAB, "TAB", "S-TAB", KeySpec.CODE_SHIFT_TAB, 1.05f, false),
+                    KeySpec.specialWithAltCode(KeySpec.CODE_CTRL, "CTRL", "ALT", KeySpec.CODE_ALT, 1.15f, false),
+                    KeySpec.specialWithAltCode(KeySpec.CODE_HOME, "HM", "PGUP", KeySpec.CODE_PAGE_UP, 0.95f, false),
+                    KeySpec.specialWithAltCode(KeySpec.CODE_END, "END", "PGDN", KeySpec.CODE_PAGE_DOWN, 1.0f, false),
+                    KeySpec.symWeighted("|", "~", 0.9f, true, "/", "\\", "`", "-"),
+                    KeySpec.specialWithAltCode(KeySpec.CODE_LEFT, "←", "W←", KeySpec.CODE_WORD_LEFT, 0.95f, true),
+                    KeySpec.specialWithAltCode(KeySpec.CODE_RIGHT, "→", "W→", KeySpec.CODE_WORD_RIGHT, 0.95f, true),
+                    KeySpec.specialWithAltCode(KeySpec.CODE_PASTE, "PST", "CPY", KeySpec.CODE_COPY, 1.0f, false)
+            };
+            DEVBAR_CACHE = proto;
+        }
+        List<KeySpec> out = new ArrayList<>(proto.length);
+        for (int i = 0; i < proto.length; i++) {
+            out.add(proto[i].copy());
+        }
+        return out;
+    }
+
+    private static List<List<KeySpec>> cloneRows(KeySpec[][] proto) {
+        List<List<KeySpec>> rows = new ArrayList<>(proto.length);
+        for (int r = 0; r < proto.length; r++) {
+            KeySpec[] src = proto[r];
+            List<KeySpec> row = new ArrayList<>(src.length);
+            for (int i = 0; i < src.length; i++) {
+                row.add(src[i].copy());
+            }
+            rows.add(row);
+        }
+        return rows;
     }
 
     public static final String[] GLYPH_TAB_LABELS = new String[]{
-            "☠ SYM", "∑ MTH", "→ BOX", "☺ EMJ", "ツ KAO"
+            "☠\uFE0E SYM", "∑ MTH", "→ BOX", "☺\uFE0E EMJ", "ツ KAO"
     };
 
     // Tab 0: Skulls, Hazard, Gothic/Occult, Stars, Suits, Chess, Legal, Keyboard/System, Zodiac, Music
@@ -275,8 +520,7 @@ public final class KeyboardLayouts {
             "【", "】", "〔", "〕", "〖", "〗", "⦅", "⦆"
     };
 
-    // Tab 3: Expanded Emojis
-    public static final String[] GLYPH_EMOJI = new String[]{
+    private static final String[] RAW_GLYPH_EMOJI = new String[]{
             "💀", "☠️", "🔥", "⚡", "😈", "👹", "👺", "👻",
             "👽", "🤖", "👾", "👀", "🧠", "🫀", "🩸", "🖤",
             "❤️‍🔥", "❤️", "💔", "💯", "😂", "🤣", "😭", "😎",
@@ -289,6 +533,9 @@ public final class KeyboardLayouts {
             "🌟", "💫", "✨", "💎", "👑", "🏴", "🏴‍☠️", "🕶️",
             "🎧", "🎮", "🕹️", "🎲", "🃏", "🎵", "🔊", "🔋"
     };
+
+    // Tab 3: Expanded Emojis (filtered via Paint.hasGlyph so older Android APIs never show tofu)
+    public static final String[] GLYPH_EMOJI = filterRenderableGlyphs(RAW_GLYPH_EMOJI);
 
     // Tab 4: Kaomojis & Text Banners (rendered wide)
     public static final String[] GLYPH_KAOMOJI = new String[]{
@@ -313,4 +560,27 @@ public final class KeyboardLayouts {
     };
 
     public static final String[] EMOJI_GRID = GLYPH_EMOJI;
+
+    private static String[] filterRenderableGlyphs(String[] raw) {
+        Paint probe;
+        try {
+            probe = new Paint();
+        } catch (Throwable ignored) {
+            return raw;
+        }
+        List<String> valid = new ArrayList<>(raw.length);
+        for (int i = 0; i < raw.length; i++) {
+            String g = raw[i];
+            boolean ok = true;
+            try {
+                ok = probe.hasGlyph(g);
+            } catch (Throwable ignored) {
+                ok = true;
+            }
+            if (ok) {
+                valid.add(g);
+            }
+        }
+        return valid.isEmpty() ? raw : valid.toArray(new String[0]);
+    }
 }

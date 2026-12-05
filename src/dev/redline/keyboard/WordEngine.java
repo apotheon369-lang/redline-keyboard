@@ -1,6 +1,7 @@
 package dev.redline.keyboard;
 
 import android.content.Context;
+import android.os.SystemClock;
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
 import java.io.File;
@@ -21,29 +22,43 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Redline v2.2 Offline AI Autocorrect + Next-Word Assumption (Bigram) + Prefix Completion Engine.
+ * Redline v4.0.0 APEX Offline AI Autocorrect + Contextual Bigram + O(log N) Prefix Engine.
  *
- * - 18,000+ frequency-ranked curated dictionary with lock-free immutable snapshot reads
- * - Zero-allocation keyboard-proximity weighted Damerau-Levenshtein typo autocorrect
- * - Built-in contraction, double-letter & common-typo fast fixes with false-positive protection
- * - Conversational + persistent bounded user-learned next-word prediction ("word assumption")
+ * - 18,000+ frequency-ranked curated dictionary with lock-free immutable DictSnapshot
+ *   (sorted 2-char radix prefix index, parallel length/rank/bitmask arrays, O(1) 1-char index)
+ * - Sub-0.3ms Ukkonen banded proximity DP (|i-j| <= 3) with 26x26 live-geometry LUT,
+ *   26-bit letter-presence bitmask pruning, reachable length bounds & 2-word missed-space split
+ * - Unified smoothed contextual bigram model blending static + user bigrams with sentence reset
+ * - Strict incognito isolation on all read & write paths + copy-on-write UserLearningSnapshot
+ * - Atomic fsync persistence with debounced single-writer loop and zero startup races
  */
 public final class WordEngine {
     private static final int MAX_SUGGESTIONS = 3;
     private static final int MAX_WORD_LEN = 24;
+    private static final int DP_BAND = 3;
+    private static final int RADIX_DIM = 27; // 'a'..'z' (0..25), other/apostrophe (26)
+    private static final int TOP_1CHAR_LIMIT = 24;
     private static final int MAX_USER_WORDS = 2000;
     private static final int MAX_BIGRAM_KEYS = 1500;
     private static final int MAX_BIGRAMS_PER_KEY = 10;
-    private static final long SAVE_DEBOUNCE_MS = 4000L;
+    private static final int USER_WORD_INITIAL_BOOST = 3;
+    private static final int USER_WORD_STEP = 2;
+    private static final int USER_WORD_MAX_BOOST = 60;
+    private static final int USER_BIGRAM_INITIAL_BOOST = 3;
+    private static final int USER_BIGRAM_STEP = 2;
+    private static final int USER_BIGRAM_MAX_BOOST = 40;
+    private static final long SAVE_DEBOUNCE_MS = 2500L;
     private static final String USER_DICT_FILENAME = "redline_user_learning.tsv";
 
     public interface LoadListener {
         void onDictionaryLoaded(List<String> words);
     }
 
-    // Standard QWERTY 2D key coordinates for proximity-weighted typo scoring
+    // Standard QWERTY 2D key coordinates for default 26x26 proximity LUT
     private static final float[] QWERTY_X = new float[26];
     private static final float[] QWERTY_Y = new float[26];
+    private static final GeoLut DEFAULT_GEO_LUT;
+
     static {
         String[] rows = {"qwertyuiop", "asdfghjkl", "zxcvbnm"};
         float[] off = {0f, 0.45f, 1.45f};
@@ -54,6 +69,7 @@ public final class WordEngine {
                 QWERTY_Y[idx] = r;
             }
         }
+        DEFAULT_GEO_LUT = GeoLut.fromNormalized(QWERTY_X, QWERTY_Y);
     }
 
     // Broken tokenizer contraction-stem artifacts present in words.txt that pollute suggestions & swipe
@@ -87,10 +103,41 @@ public final class WordEngine {
 
     // Unambiguous typos & capitalization/contraction fixes (never valid standalone lowercase words)
     private static final Map<String, String> QUICK_FIX = new HashMap<>();
-    // Ambiguous contractions that are also valid words or acronyms (skipped on ALL-CAPS or user undo)
+    // Ambiguous contractions that are also valid words or acronyms (skipped on ALL-CAPS, context, or user undo)
     private static final Map<String, String> AMBIGUOUS_FIX = new HashMap<>();
-    // Non-forced contraction suggestions shown in suggestion strip (never auto-replaced on space)
+    // Non-forced contraction suggestions shown in suggestion strip (never auto-replaced without strong context)
     private static final Map<String, String> CONTRACTION_HINT = new HashMap<>();
+
+    // Previous-word context sets for disambiguating AMBIGUOUS_FIX & "its"/"it's"
+    private static final Set<String> LETS_VERB_PREV = new HashSet<>(Arrays.asList(
+            "it", "that", "this", "he", "she", "which", "who", "what", "never",
+            "always", "just", "also", "still", "even", "often", "usually", "rarely",
+            "sometimes", "only", "really", "easily", "simply", "actually", "barely"
+    ));
+
+    private static final Set<String> ILL_ADJ_PREV = new HashSet<>(Arrays.asList(
+            "am", "is", "was", "are", "were", "be", "been", "being", "feel", "feels",
+            "feeling", "felt", "get", "gets", "getting", "got", "look", "looks",
+            "looked", "seem", "seems", "seemed", "become", "became", "fell", "fall",
+            "very", "too", "quite", "seriously", "critically", "gravely", "mentally",
+            "terminally", "physically", "chronically", "horribly", "terribly",
+            "slightly", "somewhat", "pretty", "extremely", "severely", "acutely",
+            "an", "the", "no", "any", "speak", "spoke", "mean", "meant"
+    ));
+
+    private static final Set<String> ID_NOUN_PREV = new HashSet<>(Arrays.asList(
+            "my", "your", "his", "her", "their", "our", "the", "an", "a", "user",
+            "app", "package", "session", "device", "order", "account", "photo",
+            "student", "employee", "tax", "caller", "face", "touch", "valid",
+            "new", "old", "same", "unique", "by", "with", "for", "of", "no", "check"
+    ));
+
+    private static final Set<String> ITS_CONTRACTION_PREV = new HashSet<>(Arrays.asList(
+            "yes", "yeah", "yep", "nope", "oh", "well", "hey", "okay", "ok",
+            "actually", "honestly", "obviously", "clearly", "apparently", "maybe",
+            "probably", "hopefully", "luckily", "unfortunately", "glad", "sure",
+            "bet", "guess", "suppose", "think", "believe", "means", "mean"
+    ));
 
     static {
         // Unambiguous pronoun/contraction casing & missing-apostrophe fixes
@@ -132,9 +179,17 @@ public final class WordEngine {
         QUICK_FIX.put("whens", "when's");
         QUICK_FIX.put("whys", "why's");
         QUICK_FIX.put("hows", "how's");
+        QUICK_FIX.put("hes", "he's");
         QUICK_FIX.put("shes", "she's");
         QUICK_FIX.put("itll", "it'll");
+        QUICK_FIX.put("itd", "it'd");
         QUICK_FIX.put("thatll", "that'll");
+        QUICK_FIX.put("thatd", "that'd");
+        QUICK_FIX.put("whod", "who'd");
+        QUICK_FIX.put("wholl", "who'll");
+        QUICK_FIX.put("whove", "who've");
+        QUICK_FIX.put("whatll", "what'll");
+        QUICK_FIX.put("whatd", "what'd");
         QUICK_FIX.put("wouldve", "would've");
         QUICK_FIX.put("couldve", "could've");
         QUICK_FIX.put("shouldve", "should've");
@@ -142,6 +197,8 @@ public final class WordEngine {
         QUICK_FIX.put("mustve", "must've");
         QUICK_FIX.put("aint", "ain't");
         QUICK_FIX.put("yall", "y'all");
+        QUICK_FIX.put("oclock", "o'clock");
+        QUICK_FIX.put("maam", "ma'am");
 
         // Notorious typos
         QUICK_FIX.put("teh", "the");
@@ -177,11 +234,10 @@ public final class WordEngine {
         QUICK_FIX.put("freind", "friend");
         QUICK_FIX.put("beleive", "believe");
         QUICK_FIX.put("wierd", "weird");
-        QUICK_FIX.put("alright", "alright");
         QUICK_FIX.put("alot", "a lot");
 
-        // Ambiguous contractions: autocorrect on lowercase/Titlecase, skip on ALL-CAPS (ID/IM/ILL)
-        // and respect 1-tap Backspace undo (userBoost >= 2)
+        // Ambiguous contractions: autocorrect on lowercase/Titlecase, skip on ALL-CAPS (ID/IM/ILL),
+        // contextual disambiguation via prevWord, and honor 1-tap Backspace undo (userBoost >= 2)
         AMBIGUOUS_FIX.put("im", "I'm");
         AMBIGUOUS_FIX.put("ill", "I'll");
         AMBIGUOUS_FIX.put("id", "I'd");
@@ -202,167 +258,302 @@ public final class WordEngine {
     // Conversational & tech next-word prediction ("word assumption") bigrams
     private static final Map<String, String[]> STATIC_BIGRAMS = new HashMap<>();
     static {
-        putBg("i", "am", "have", "want");
-        putBg("i'm", "not", "going", "just");
-        putBg("i've", "been", "got", "never");
-        putBg("i'll", "be", "send", "do");
-        putBg("i'd", "like", "love", "rather");
-        putBg("you", "are", "can", "want");
-        putBg("you're", "welcome", "right", "not");
-        putBg("we", "are", "can", "need");
-        putBg("we're", "going", "not", "good");
-        putBg("he", "is", "was", "said");
-        putBg("he's", "not", "going", "a");
-        putBg("she", "is", "was", "said");
-        putBg("she's", "not", "going", "a");
-        putBg("they", "are", "were", "have");
-        putBg("they're", "not", "going", "all");
-        putBg("it", "is", "was", "looks");
-        putBg("it's", "a", "not", "so");
-        putBg("that", "is", "was", "would");
-        putBg("that's", "so", "why", "awesome");
-        putBg("this", "is", "one", "looks");
-        putBg("what", "is", "are", "do");
-        putBg("what's", "up", "going", "the");
-        putBg("how", "are", "do", "to");
-        putBg("where", "are", "is", "do");
-        putBg("where's", "the", "my", "everyone");
-        putBg("when", "are", "do", "you");
-        putBg("why", "are", "do", "not");
-        putBg("who", "is", "are", "was");
-        putBg("are", "you", "we", "they");
-        putBg("is", "it", "that", "this");
-        putBg("was", "it", "just", "that");
-        putBg("were", "you", "they", "we");
-        putBg("be", "there", "back", "right");
-        putBg("been", "a", "working", "trying");
-        putBg("do", "you", "not", "it");
-        putBg("does", "it", "not", "that");
-        putBg("did", "you", "not", "it");
-        putBg("don't", "know", "think", "worry");
-        putBg("didn't", "know", "see", "mean");
-        putBg("doesn't", "matter", "work", "make");
-        putBg("can", "you", "we", "i");
-        putBg("can't", "wait", "believe", "even");
-        putBg("could", "you", "be", "have");
-        putBg("would", "you", "be", "like");
-        putBg("should", "be", "we", "i");
-        putBg("will", "be", "you", "do");
-        putBg("won't", "be", "work", "let");
-        putBg("want", "to", "a", "some");
-        putBg("need", "to", "a", "more");
-        putBg("going", "to", "on", "home");
-        putBg("gonna", "be", "do", "go");
-        putBg("wanna", "go", "do", "see");
-        putBg("have", "to", "a", "you");
-        putBg("has", "been", "to", "a");
-        putBg("had", "to", "a", "been");
-        putBg("get", "it", "the", "a");
-        putBg("got", "it", "to", "a");
-        putBg("know", "what", "if", "how");
-        putBg("think", "so", "it", "we");
-        putBg("let", "me", "us", "him");
-        putBg("let's", "go", "do", "make");
-        putBg("make", "it", "a", "sure");
-        putBg("send", "me", "it", "the");
-        putBg("give", "me", "it", "you");
-        putBg("show", "me", "you", "the");
-        putBg("tell", "me", "you", "him");
-        putBg("see", "you", "if", "what");
-        putBg("thank", "you", "god", "so");
-        putBg("thanks", "for", "so", "a");
-        putBg("please", "send", "let", "check");
-        putBg("sorry", "about", "for", "i");
-        putBg("good", "morning", "night", "idea");
-        putBg("hey", "man", "there", "how");
-        putBg("hello", "there", "everyone", "world");
-        putBg("hi", "there", "how", "everyone");
-        putBg("in", "the", "a", "my");
-        putBg("on", "the", "my", "your");
-        putBg("at", "the", "all", "least");
-        putBg("to", "be", "the", "do");
-        putBg("for", "the", "you", "a");
-        putBg("with", "the", "you", "me");
-        putBg("from", "the", "my", "here");
-        putBg("about", "the", "it", "that");
-        putBg("of", "the", "course", "my");
-        putBg("and", "the", "i", "then");
-        putBg("but", "i", "it", "the");
-        putBg("if", "you", "it", "we");
-        putBg("so", "i", "we", "good");
-        putBg("because", "i", "it", "of");
-        putBg("just", "a", "wanted", "like");
-        putBg("right", "now", "here", "there");
-        putBg("a", "lot", "new", "good");
-        putBg("the", "new", "best", "same");
-        putBg("my", "phone", "keyboard", "voice");
-        putBg("your", "phone", "voice", "own");
-        putBg("new", "keyboard", "apk", "update");
-        putBg("looks", "great", "awesome", "good");
-        putBg("sounds", "good", "great", "like");
-        putBg("all", "good", "the", "right");
-        putBg("no", "problem", "worries", "way");
-        putBg("not", "sure", "yet", "really");
-        putBg("pretty", "good", "cool", "much");
-        putBg("too", "much", "bad", "fast");
-        putBg("very", "fast", "good", "clean");
-        putBg("more", "than", "of", "time");
+        // Core pronouns & contractions (5 ranked continuations each for instant inline prediction)
+        putBg("i", "am", "think", "want", "have", "need");
+        putBg("i'm", "not", "going", "just", "on", "about");
+        putBg("i've", "been", "got", "never", "seen", "heard");
+        putBg("i'll", "be", "send", "let", "check", "do");
+        putBg("i'd", "like", "love", "rather", "be", "say");
+        putBg("you", "are", "can", "want", "know", "need");
+        putBg("you're", "welcome", "right", "not", "good", "going");
+        putBg("you've", "got", "been", "never", "done");
+        putBg("you'll", "be", "need", "see", "get");
+        putBg("we", "are", "can", "need", "should", "have");
+        putBg("we're", "going", "not", "good", "almost", "still");
+        putBg("we've", "got", "been", "already", "done");
+        putBg("we'll", "be", "see", "get", "figure");
+        putBg("he", "is", "was", "said", "has", "can");
+        putBg("he's", "not", "going", "a", "been", "just");
+        putBg("she", "is", "was", "said", "has", "can");
+        putBg("she's", "not", "going", "a", "been", "just");
+        putBg("they", "are", "were", "have", "can", "don't");
+        putBg("they're", "not", "going", "all", "still", "just");
+        putBg("it", "is", "was", "looks", "works", "should");
+        putBg("it's", "a", "not", "so", "just", "all");
+        putBg("that", "is", "was", "would", "makes", "looks");
+        putBg("that's", "so", "why", "awesome", "not", "good");
+        putBg("this", "is", "one", "looks", "should", "was");
+        putBg("these", "are", "look", "days", "things");
+        putBg("those", "are", "look", "were", "days");
+
+        // Question words & auxiliaries
+        putBg("what", "is", "are", "do", "about", "time");
+        putBg("what's", "up", "going", "the", "wrong", "new");
+        putBg("how", "are", "do", "to", "about", "much");
+        putBg("how's", "it", "everything", "that", "your");
+        putBg("where", "are", "is", "do", "did", "can");
+        putBg("where's", "the", "my", "everyone", "it");
+        putBg("when", "are", "do", "you", "we", "is");
+        putBg("why", "are", "do", "not", "is", "did");
+        putBg("who", "is", "are", "was", "else", "knows");
+        putBg("are", "you", "we", "they", "there", "all");
+        putBg("is", "it", "that", "this", "there", "not");
+        putBg("was", "it", "just", "that", "going", "not");
+        putBg("were", "you", "they", "we", "going", "just");
+        putBg("be", "there", "back", "right", "able", "good");
+        putBg("been", "a", "working", "trying", "thinking", "waiting");
+        putBg("do", "you", "not", "it", "we", "that");
+        putBg("does", "it", "not", "that", "this", "anyone");
+        putBg("did", "you", "not", "it", "that", "we");
+        putBg("don't", "know", "think", "worry", "want", "have");
+        putBg("didn't", "know", "see", "mean", "get", "work");
+        putBg("doesn't", "matter", "work", "make", "seem", "look");
+        putBg("can", "you", "we", "i", "get", "do");
+        putBg("can't", "wait", "believe", "even", "find", "get");
+        putBg("could", "you", "be", "have", "we", "do");
+        putBg("would", "you", "be", "like", "have", "love");
+        putBg("should", "be", "we", "i", "have", "work");
+        putBg("will", "be", "you", "do", "let", "check");
+        putBg("won't", "be", "work", "let", "have", "take");
+
+        // High-frequency conversational verbs
+        putBg("want", "to", "a", "some", "me", "it");
+        putBg("need", "to", "a", "more", "help", "some");
+        putBg("going", "to", "on", "home", "well", "out");
+        putBg("gonna", "be", "do", "go", "get", "try");
+        putBg("wanna", "go", "do", "see", "get", "try");
+        putBg("have", "to", "a", "you", "been", "any");
+        putBg("has", "been", "to", "a", "the", "any");
+        putBg("had", "to", "a", "been", "the", "some");
+        putBg("get", "it", "the", "a", "back", "some");
+        putBg("got", "it", "to", "a", "the", "back");
+        putBg("know", "what", "if", "how", "that", "where");
+        putBg("think", "so", "it", "we", "about", "that");
+        putBg("let", "me", "us", "him", "her", "it");
+        putBg("let's", "go", "do", "make", "see", "get");
+        putBg("make", "it", "a", "sure", "sense", "the");
+        putBg("send", "me", "it", "the", "you", "over");
+        putBg("give", "me", "it", "you", "a", "him");
+        putBg("show", "me", "you", "the", "up", "it");
+        putBg("tell", "me", "you", "him", "her", "them");
+        putBg("see", "you", "if", "what", "how", "it");
+        putBg("like", "to", "a", "the", "it", "that");
+        putBg("love", "to", "it", "this", "you", "that");
+        putBg("hope", "you", "it", "so", "we", "that");
+        putBg("feel", "like", "good", "better", "free", "ill");
+        putBg("feels", "like", "good", "better", "great", "ill");
+        putBg("try", "to", "it", "again", "this");
+        putBg("trying", "to", "out", "my", "hard");
+        putBg("working", "on", "out", "fine", "great");
+        putBg("looking", "for", "at", "good", "forward");
+        putBg("waiting", "for", "on", "to", "here");
+        putBg("coming", "over", "back", "home", "from", "soon");
+        putBg("getting", "ready", "better", "there", "back");
+        putBg("check", "it", "out", "the", "my");
+        putBg("take", "a", "care", "it", "the");
+        putBg("come", "over", "back", "on", "here", "in");
+        putBg("go", "to", "back", "ahead", "home");
+        putBg("keep", "it", "going", "in", "the");
+        putBg("put", "it", "the", "on", "in");
+        putBg("turn", "off", "on", "it", "around", "the");
+        putBg("call", "me", "you", "back", "him");
+        putBg("text", "me", "you", "back", "him");
+
+        // Greetings, politeness & quick replies
+        putBg("thank", "you", "god", "so", "goodness");
+        putBg("thanks", "for", "so", "a", "again");
+        putBg("please", "send", "let", "check", "don't");
+        putBg("sorry", "about", "for", "i", "to");
+        putBg("good", "morning", "night", "idea", "luck", "point");
+        putBg("hey", "man", "there", "how", "what's");
+        putBg("hello", "there", "everyone", "world", "how");
+        putBg("hi", "there", "how", "everyone", "again");
+        putBg("yeah", "i", "that's", "it's", "for", "sure");
+        putBg("sure", "thing", "i", "we", "let's");
+        putBg("okay", "cool", "sounds", "i'll", "got");
+        putBg("ok", "cool", "sounds", "i'll", "got");
+        putBg("wait", "a", "for", "what", "until");
+        putBg("hold", "on", "up", "a", "the");
+
+        // Prepositions, conjunctions & determiners
+        putBg("in", "the", "a", "my", "this", "front");
+        putBg("on", "the", "my", "your", "it", "top");
+        putBg("at", "the", "all", "least", "home", "work");
+        putBg("to", "be", "the", "do", "get", "go");
+        putBg("for", "the", "you", "a", "me", "now");
+        putBg("with", "the", "you", "me", "a", "that");
+        putBg("from", "the", "my", "here", "now", "home");
+        putBg("about", "the", "it", "that", "to", "this");
+        putBg("of", "the", "course", "my", "this", "all");
+        putBg("and", "the", "i", "then", "we", "it");
+        putBg("but", "i", "it", "the", "we", "not");
+        putBg("or", "not", "something", "maybe", "we");
+        putBg("if", "you", "it", "we", "i", "not");
+        putBg("so", "i", "we", "good", "much", "far");
+        putBg("because", "i", "it", "of", "the", "we");
+        putBg("just", "a", "wanted", "like", "got", "about");
+        putBg("right", "now", "here", "there", "away", "back");
+        putBg("a", "lot", "new", "good", "few", "little");
+        putBg("the", "new", "best", "same", "first", "only");
+        putBg("my", "phone", "keyboard", "way", "bad", "head");
+        putBg("your", "phone", "way", "own", "time", "turn");
+        putBg("our", "way", "best", "own", "new");
+        putBg("their", "own", "way", "new", "best");
+        putBg("his", "own", "way", "phone", "name");
+        putBg("her", "own", "way", "phone", "name");
+        putBg("me", "too", "know", "a", "the", "if");
+        putBg("up", "to", "the", "for", "with", "and");
+        putBg("out", "of", "the", "to", "here", "there");
+        putBg("back", "to", "in", "on", "home", "up");
+        putBg("over", "here", "there", "the", "to");
+        putBg("into", "the", "it", "a", "my");
+        putBg("after", "the", "that", "work", "all");
+        putBg("before", "the", "we", "i", "you");
+        putBg("without", "a", "the", "any", "me");
+
+        // Adverbs, modifiers & common phrases
+        putBg("not", "sure", "yet", "really", "going", "a");
+        putBg("no", "problem", "worries", "way", "idea", "thanks");
+        putBg("all", "good", "the", "right", "of", "day");
+        putBg("new", "keyboard", "apk", "update", "one");
+        putBg("looks", "great", "awesome", "good", "like");
+        putBg("sounds", "good", "great", "like", "awesome");
+        putBg("pretty", "good", "cool", "much", "sure");
+        putBg("too", "much", "bad", "fast", "late");
+        putBg("very", "fast", "good", "clean", "nice");
+        putBg("more", "than", "of", "time", "info");
+        putBg("really", "good", "cool", "want", "need");
+        putBg("still", "working", "here", "not", "waiting");
+        putBg("already", "did", "have", "got", "done");
+        putBg("maybe", "we", "i", "later", "tomorrow");
+        putBg("probably", "not", "going", "be", "just");
+        putBg("actually", "i", "that's", "it's", "never");
+        putBg("always", "a", "good", "be", "here");
+        putBg("never", "mind", "seen", "been", "had");
+        putBg("here", "is", "are", "we", "you");
+        putBg("there", "is", "are", "was", "you");
+        putBg("now", "i", "we", "that", "it's");
+        putBg("some", "of", "more", "time", "stuff");
+        putBg("any", "time", "idea", "chance", "way");
+        putBg("one", "more", "of", "thing", "day");
+        putBg("next", "time", "week", "step", "one");
+        putBg("last", "night", "time", "week", "one");
+        putBg("used", "to", "for", "in", "the", "a");
+        putBg("supposed", "to", "be");
+        putBg("able", "to", "get", "do", "see");
+        putBg("instead", "of", "we", "i");
     }
 
     private static final String[] SENTENCE_STARTERS = new String[]{"i", "the", "hey"};
+    private static final String[] FALLBACK_CAP = new String[]{"i", "the", "and"};
+    private static final String[] FALLBACK_MID = new String[]{"the", "to", "and"};
 
     private static void putBg(String prev, String... nexts) {
         STATIC_BIGRAMS.put(prev, nexts);
     }
 
-    // Lock-free immutable dictionary snapshot
-    private volatile DictSnapshot dict = DictSnapshot.EMPTY;
+    // Reusable per-thread DP row buffers (zero per-call allocation)
+    private static final ThreadLocal<DpScratch> DP_SCRATCH = new ThreadLocal<DpScratch>() {
+        @Override
+        protected DpScratch initialValue() {
+            return new DpScratch();
+        }
+    };
 
-    // Load coordination
+    // Lock-free immutable dictionary & geometry snapshots
+    private volatile DictSnapshot dict = DictSnapshot.EMPTY;
+    private volatile GeoLut geoLut = DEFAULT_GEO_LUT;
+    private final Object geoLock = new Object();
+    private final float[] lastGeoX = new float[26];
+    private final float[] lastGeoY = new float[26];
+    private boolean hasLiveGeo = false;
+
+    // Load coordination (LoadListener is NEVER invoked while holding loadLock)
     private final Object loadLock = new Object();
     private boolean loading = false;
     private boolean loaded = false;
     private final List<LoadListener> pendingListeners = new ArrayList<>();
 
-    // Adaptive user learning + debounced persistence
+    // Adaptive user learning: mutated under userDataLock, read lock-free via userSnap
+    private final Object userDataLock = new Object();
     private final Map<String, Integer> userBoost = new HashMap<>();
     private final Map<String, Map<String, Integer>> userBigrams = new HashMap<>();
+    private int clearGeneration = 0;
+    private volatile UserLearningSnapshot userSnap = UserLearningSnapshot.EMPTY;
+
+    // Single-writer debounced atomic persistence
     private volatile File userDictFile = null;
     private final Object saveLock = new Object();
     private boolean savePending = false;
     private boolean saveDirty = false;
+    private boolean saveImmediate = false;
+    private boolean dirtyBeforeDiskReady = false;
+    private long lastDirtyAtMs = 0L;
+
+    // Incognito / password fields: nothing typed there may be learned, saved, or surfaced.
+    private volatile boolean learningPaused = false;
 
     public void loadAsync(final Context ctx, final LoadListener onLoaded) {
         if (ctx == null) return;
         final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
 
+        List<String> alreadyLoadedWords = null;
         synchronized (loadLock) {
             if (loaded) {
+                alreadyLoadedWords = dict.words;
+            } else {
                 if (onLoaded != null) {
-                    List<String> words = dict.words;
-                    if (!words.isEmpty()) {
-                        onLoaded.onDictionaryLoaded(new ArrayList<>(words));
-                    }
+                    pendingListeners.add(onLoaded);
                 }
-                return;
+                if (loading) {
+                    return;
+                }
+                loading = true;
             }
-            if (onLoaded != null) {
-                pendingListeners.add(onLoaded);
+        }
+
+        // Invoke LoadListener strictly OUTSIDE loadLock to prevent lock-ordering deadlocks
+        if (alreadyLoadedWords != null) {
+            if (onLoaded != null && !alreadyLoadedWords.isEmpty()) {
+                try {
+                    onLoaded.onDictionaryLoaded(new ArrayList<>(alreadyLoadedWords));
+                } catch (Throwable ignored) {
+                }
             }
-            if (loading) {
-                return;
-            }
-            loading = true;
+            return;
         }
 
         Thread loader = new Thread(() -> {
             DictSnapshot built = null;
             try {
-                // Set up persistence path and load saved user learning first
+                // Load persisted user learning into local maps BEFORE publishing userDictFile
                 File filesDir = appCtx.getFilesDir();
                 if (filesDir != null) {
-                    userDictFile = new File(filesDir, USER_DICT_FILENAME);
-                    loadUserLearningFromDisk(userDictFile);
+                    File targetFile = new File(filesDir, USER_DICT_FILENAME);
+                    int genBeforeLoad;
+                    synchronized (userDataLock) {
+                        genBeforeLoad = clearGeneration;
+                    }
+                    Map<String, Integer> diskBoost = new HashMap<>();
+                    Map<String, Map<String, Integer>> diskBigrams = new HashMap<>();
+                    loadUserLearningIntoMaps(targetFile, diskBoost, diskBigrams);
+
+                    boolean needFlush;
+                    synchronized (userDataLock) {
+                        if (clearGeneration == genBeforeLoad) {
+                            mergeDiskLearningLocked(diskBoost, diskBigrams);
+                            userSnap = buildFullUserSnapshotLocked();
+                        }
+                    }
+                    // Publish userDictFile inside saveLock only after disk state has been safely merged
+                    synchronized (saveLock) {
+                        userDictFile = targetFile;
+                        needFlush = dirtyBeforeDiskReady;
+                        dirtyBeforeDiskReady = false;
+                    }
+                    if (needFlush) {
+                        scheduleSave(false);
+                    }
                 }
 
                 int resId = appCtx.getResources().getIdentifier("words", "raw", appCtx.getPackageName());
@@ -390,12 +581,63 @@ public final class WordEngine {
                 for (LoadListener l : listenersToNotify) {
                     try {
                         l.onDictionaryLoaded(new ArrayList<>(built.words));
-                    } catch (Throwable ignored) {}
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         }, "redline-dict-load");
         loader.setDaemon(true);
         loader.start();
+    }
+
+    /**
+     * Updates the 26x26 keyboard proximity LUT from live KeyboardView key centers.
+     */
+    public void updateKeyGeometry(float[] centersX, float[] centersY, float keyWidth) {
+        if (centersX == null || centersY == null
+                || centersX.length < 26 || centersY.length < 26
+                || !Float.isFinite(keyWidth) || keyWidth <= 1f) {
+            return;
+        }
+        for (int i = 0; i < 26; i++) {
+            if (!Float.isFinite(centersX[i]) || !Float.isFinite(centersY[i])) {
+                return;
+            }
+        }
+
+        // Measure actual row pitch from top row ('q'..'p') to bottom row ('z'..'m') so vertical
+        // proximity scales consistently across portrait/landscape heights.
+        float topY = (centersY['q' - 'a'] + centersY['t' - 'a'] + centersY['p' - 'a']) / 3f;
+        float botY = (centersY['z' - 'a'] + centersY['v' - 'a'] + centersY['m' - 'a']) / 3f;
+        float rowPitch = Math.abs(botY - topY) * 0.5f;
+        if (!Float.isFinite(rowPitch) || rowPitch < keyWidth * 0.70f || rowPitch > keyWidth * 2.60f) {
+            rowPitch = keyWidth;
+        }
+
+        float[] nx = new float[26];
+        float[] ny = new float[26];
+        for (int i = 0; i < 26; i++) {
+            nx[i] = centersX[i] / keyWidth;
+            ny[i] = centersY[i] / rowPitch;
+        }
+
+        synchronized (geoLock) {
+            boolean changed = !hasLiveGeo;
+            if (!changed) {
+                for (int i = 0; i < 26; i++) {
+                    if (Math.abs(nx[i] - lastGeoX[i]) > 0.015f
+                            || Math.abs(ny[i] - lastGeoY[i]) > 0.015f) {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            if (!changed) return;
+            System.arraycopy(nx, 0, lastGeoX, 0, 26);
+            System.arraycopy(ny, 0, lastGeoY, 0, 26);
+            hasLiveGeo = true;
+            geoLut = GeoLut.fromNormalized(nx, ny);
+        }
     }
 
     private static DictSnapshot buildSnapshotFromStream(BufferedReader br) throws Exception {
@@ -461,9 +703,6 @@ public final class WordEngine {
         return new DictSnapshot(temp, set, ranks);
     }
 
-    // Incognito / password fields: nothing typed there may be learned or saved.
-    private volatile boolean learningPaused = false;
-
     public void setLearningPaused(boolean paused) {
         learningPaused = paused;
     }
@@ -472,59 +711,85 @@ public final class WordEngine {
         return learningPaused;
     }
 
+    /**
+     * Clears all learned user words and bigrams in memory and atomically purges disk persistence.
+     */
+    public void clearUserLearning() {
+        synchronized (userDataLock) {
+            clearGeneration++;
+            userBoost.clear();
+            userBigrams.clear();
+            userSnap = UserLearningSnapshot.EMPTY;
+        }
+        scheduleSave(true);
+    }
+
     public void learnWord(String word) {
         if (learningPaused || word == null) return;
         String clean = word.trim();
         if (!isValidWordToken(clean, 2, 32)) return;
         String low = clean.toLowerCase(Locale.US);
-        synchronized (userBoost) {
+        synchronized (userDataLock) {
             Integer cur = userBoost.get(low);
-            userBoost.put(low, cur == null ? 1 : Math.min(cur + 1, 50));
+            int next = (cur == null)
+                    ? USER_WORD_INITIAL_BOOST
+                    : Math.min(cur + USER_WORD_STEP, USER_WORD_MAX_BOOST);
+            userBoost.put(low, next);
             if (userBoost.size() > MAX_USER_WORDS) {
                 trimLowestEntries(userBoost, MAX_USER_WORDS - 200);
             }
+            userSnap = buildWordUpdatedSnapshotLocked(userSnap);
         }
-        scheduleSave();
+        scheduleSave(false);
     }
 
     public void learnBigram(String prevWord, String nextWord) {
         if (learningPaused || prevWord == null || nextWord == null) return;
-        String p = prevWord.trim().toLowerCase(Locale.US);
+        String p = normalizeBigramPrev(prevWord);
+        if (p == null) return;
         String n = nextWord.trim().toLowerCase(Locale.US);
         if (!isValidWordToken(p, 1, 24)) return;
         boolean validNext = "a".equals(n) || "i".equals(n) || isValidWordToken(n, 2, 24);
         if (!validNext) return;
-        synchronized (userBigrams) {
+        synchronized (userDataLock) {
+            String evictedKey = null;
             Map<String, Integer> inner = userBigrams.get(p);
             if (inner == null) {
                 if (userBigrams.size() >= MAX_BIGRAM_KEYS) {
-                    evictWeakestBigramKey();
+                    evictedKey = evictWeakestBigramKeyLocked();
                 }
                 inner = new HashMap<>();
                 userBigrams.put(p, inner);
             }
             Integer cur = inner.get(n);
-            inner.put(n, cur == null ? 1 : Math.min(cur + 1, 30));
+            int next = (cur == null)
+                    ? USER_BIGRAM_INITIAL_BOOST
+                    : Math.min(cur + USER_BIGRAM_STEP, USER_BIGRAM_MAX_BOOST);
+            inner.put(n, next);
             if (inner.size() > MAX_BIGRAMS_PER_KEY) {
                 trimLowestEntries(inner, MAX_BIGRAMS_PER_KEY - 2);
             }
+            userSnap = buildBigramUpdatedSnapshotLocked(userSnap, p, inner, evictedKey);
         }
-        scheduleSave();
-    }
-
-    public Map<String, Integer> getUserBoostSnapshot() {
-        synchronized (userBoost) {
-            return new HashMap<>(userBoost);
-        }
+        scheduleSave(false);
     }
 
     /**
-     * Next-Word Prediction ("Word Assumption") based on previous word + adaptive user bigrams.
+     * Lock-free, zero-copy snapshot of user word boost counts (empty during incognito/password mode).
+     */
+    public Map<String, Integer> getUserBoostSnapshot() {
+        if (learningPaused) return Collections.emptyMap();
+        return userSnap.boostMap;
+    }
+
+    /**
+     * Next-Word Prediction ("Word Assumption") blending smoothed static & user bigrams,
+     * with sentence-ending punctuation reset and strict incognito isolation.
      */
     public List<String> predictNextWords(String prevWord, boolean capitalize) {
         List<String> out = new ArrayList<>(MAX_SUGGESTIONS);
         String cleanPrev = prevWord == null ? "" : prevWord.trim();
-        if (cleanPrev.isEmpty()) {
+        if (cleanPrev.isEmpty() || endsSentence(cleanPrev)) {
             for (String s : SENTENCE_STARTERS) {
                 out.add(formatNext(s, capitalize));
             }
@@ -538,45 +803,756 @@ public final class WordEngine {
             return out;
         }
 
-        // 1. User-learned personal bigrams first
-        synchronized (userBigrams) {
-            Map<String, Integer> learned = userBigrams.get(low);
-            if (learned != null && !learned.isEmpty()) {
-                List<Map.Entry<String, Integer>> sorted = new ArrayList<>(learned.entrySet());
-                Collections.sort(sorted, (a, b) -> Integer.compare(b.getValue(), a.getValue()));
-                for (Map.Entry<String, Integer> e : sorted) {
-                    String cand = formatNext(e.getKey(), capitalize);
-                    if (!out.contains(cand)) {
-                        out.add(cand);
-                        if (out.size() >= MAX_SUGGESTIONS) return out;
+        String[] builtIn = STATIC_BIGRAMS.get(low);
+        BigramEntry[] learned = learningPaused ? null : userSnap.bigrams.get(low);
+
+        // Unified smoothed ranking into a 3-slot top-K tracker (zero sort allocations)
+        String[] topWords = new String[MAX_SUGGESTIONS];
+        int[] topScores = new int[MAX_SUGGESTIONS];
+        int topCount = 0;
+
+        if (builtIn != null) {
+            for (int i = 0; i < builtIn.length; i++) {
+                String w = builtIn[i];
+                int score = Math.max(30, 100 - i * 14);
+                if (learned != null) {
+                    int uc = findUserBigramCount(learned, w);
+                    if (uc > 0) {
+                        score += Math.min(55, uc * 6);
                     }
                 }
+                topCount = insertTopWord(topWords, topScores, topCount, w, score);
             }
         }
 
-        // 2. Built-in conversational & tech bigrams
-        String[] builtIn = STATIC_BIGRAMS.get(low);
-        if (builtIn != null) {
-            for (String w : builtIn) {
-                String cand = formatNext(w, capitalize);
-                if (!out.contains(cand)) {
-                    out.add(cand);
-                    if (out.size() >= MAX_SUGGESTIONS) return out;
+        if (learned != null) {
+            for (int i = 0; i < learned.length; i++) {
+                BigramEntry e = learned[i];
+                if (builtIn != null && containsString(builtIn, e.word)) {
+                    continue; // Already scored with combined static+user boost
                 }
+                // Smoothed user weight: single accidental hit (count <= 3) stays below top static
+                // continuations; repeated usage (count >= 7) earns slot #0.
+                int score;
+                if (e.count <= USER_BIGRAM_INITIAL_BOOST) {
+                    score = 48;
+                } else if (e.count <= 5) {
+                    score = 78;
+                } else {
+                    score = Math.min(135, 78 + (e.count - 5) * 14);
+                }
+                topCount = insertTopWord(topWords, topScores, topCount, e.word, score);
             }
         }
 
-        // 3. Fallback common continuations
-        String[] fallback = new String[]{"i", "the", "and"};
-        String[] midFallback = new String[]{"the", "to", "and"};
-        for (String w : (capitalize ? fallback : midFallback)) {
-            String cand = formatNext(w, capitalize);
+        for (int i = 0; i < topCount; i++) {
+            String cand = formatNext(topWords[i], capitalize);
+            if (!out.contains(cand)) {
+                out.add(cand);
+                if (out.size() >= MAX_SUGGESTIONS) return out;
+            }
+        }
+
+        // Fallback common continuations
+        String[] fb = capitalize ? FALLBACK_CAP : FALLBACK_MID;
+        for (int i = 0; i < fb.length; i++) {
+            String cand = formatNext(fb[i], capitalize);
             if (!out.contains(cand)) {
                 out.add(cand);
                 if (out.size() >= MAX_SUGGESTIONS) break;
             }
         }
         return out;
+    }
+
+    /**
+     * AI Autocorrect without previous-word context.
+     */
+    public String autoCorrect(String rawWord) {
+        return autoCorrect(rawWord, null);
+    }
+
+    /**
+     * Context-aware AI Autocorrect: returns corrected word if `rawWord` is a clear typo,
+     * contraction, or missed-space split, or null if valid / protected / user-learned.
+     */
+    public String autoCorrect(String rawWord, String prevWord) {
+        if (rawWord == null || rawWord.isEmpty()) return null;
+
+        // Never mangle words containing digits or non-letter/non-apostrophe symbols (e.g. v2, mp3, sha256)
+        boolean hasLower = false;
+        boolean hasUpperAfterFirst = false;
+        boolean hasUpper = false;
+        boolean hasApostrophe = false;
+        boolean hasLetter = false;
+        for (int i = 0; i < rawWord.length(); i++) {
+            char c = rawWord.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                hasLower = true;
+                hasLetter = true;
+            } else if (c >= 'A' && c <= 'Z') {
+                hasUpper = true;
+                hasLetter = true;
+                if (i > 0) hasUpperAfterFirst = true;
+            } else if (c == '\'') {
+                hasApostrophe = true;
+            } else {
+                return null;
+            }
+        }
+        if (!hasLetter) return null;
+
+        // Preserve camelCase / PascalCase brand & code identifiers (iPhone, GitHub, macOS, camelCase)
+        if (hasUpperAfterFirst && hasLower) {
+            return null;
+        }
+
+        String low = rawWord.toLowerCase(Locale.US);
+        boolean allUpper = rawWord.length() > 1 && hasUpper && !hasLower;
+        boolean firstUpper = rawWord.charAt(0) >= 'A' && rawWord.charAt(0) <= 'Z';
+
+        // 1. Unambiguous fast-path contractions & notorious typos (always applies, including "i" -> "I")
+        String quick = QUICK_FIX.get(low);
+        if (quick != null) {
+            // Protect short ALL-CAPS acronyms/commands from contraction mangling (IVE, SHES, WHOS, AINT, HES, HELO)
+            if (allUpper && rawWord.length() <= 5 && (quick.indexOf('\'') >= 0 || "helo".equals(low))) {
+                return null;
+            }
+            String formatted = applyCase(quick, firstUpper, allUpper);
+            return formatted.equals(rawWord) ? null : formatted;
+        }
+
+        final String normPrev = normalizeBigramPrev(prevWord);
+
+        // 2. Ambiguous contractions ("im"->"I'm", "ill"->"I'll", "id"->"I'd", "cant"->"can't", "lets"->"let's")
+        String ambig = AMBIGUOUS_FIX.get(low);
+        if (ambig != null) {
+            if (allUpper) return null;
+            if (isUserLearned(low)) return null;
+            if (shouldSkipAmbiguousFix(low, normPrev)) return null;
+            String formatted = applyCase(ambig, firstUpper, allUpper);
+            return formatted.equals(rawWord) ? null : formatted;
+        }
+
+        // Contextual "its" -> "it's" disambiguation (only when prevWord strongly predicts "it's")
+        if ("its".equals(low) && !allUpper && normPrev != null && !isUserLearned(low)) {
+            if (ITS_CONTRACTION_PREV.contains(normPrev)) {
+                String formatted = applyCase("it's", firstUpper, false);
+                return formatted.equals(rawWord) ? null : formatted;
+            }
+        }
+
+        // 3. Protect short ALL-CAPS acronyms (API, SQL, SSH, GPU, CLI, JSON, YAML, TOML, HTTP, HTTPS)
+        if (allUpper && rawWord.length() <= 5) {
+            return null;
+        }
+
+        // Never fuzzy-autocorrect 1-2 letter tokens (gg, js, py, rs, dm, fr, rn)
+        if (low.length() < 3 || low.length() > 20) return null;
+
+        final DictSnapshot snap = this.dict;
+
+        // 4. Already valid in dictionary?
+        if (snap.wordSet.contains(low)) return null;
+
+        // 5. Valid possessives & contractions (e.g. dog's, user's, app's, John's, boss's, students')
+        if (hasApostrophe && isValidApostropheForm(low, firstUpper, snap)) {
+            return null;
+        }
+
+        // 6. Explicitly learned / undone by user >= 2 times (disabled during incognito)?
+        if (isUserLearned(low)) return null;
+
+        // 7. Banded proximity-weighted Damerau-Levenshtein typo correction + missed-space split recovery
+        DpScratch scratch = DP_SCRATCH.get();
+        String best = findBestCorrection(low, normPrev, snap, geoLut, scratch);
+        float bestEd = scratch.lastBestEd;
+
+        if (!hasApostrophe && low.length() >= 4 && (best == null || bestEd > 0.72f)) {
+            String split = findBestSpaceSplit(low, snap);
+            if (split != null) {
+                String formattedSplit = applySplitCase(split, firstUpper, allUpper);
+                return formattedSplit.equals(rawWord) ? null : formattedSplit;
+            }
+        }
+
+        if (best == null || best.equals(low)) return null;
+        String formatted = applyCase(best, firstUpper, allUpper);
+        return formatted.equals(rawWord) ? null : formatted;
+    }
+
+    /**
+     * Suggests top 3 completions / typo corrections without previous-word context.
+     */
+    public List<String> suggest(String prefix, boolean autoCorrectEnabled) {
+        return suggest(prefix, null, autoCorrectEnabled);
+    }
+
+    /**
+     * Fast O(log N + K) contextual prefix completions & smart autocorrect suggestions.
+     * Skips non-alpha prefixes immediately and defers fuzzy slot-#0 hijacking when
+     * strong exact prefix completions exist.
+     */
+    public List<String> suggest(String prefix, String prevWord, boolean autoCorrectEnabled) {
+        if (prefix == null || prefix.isEmpty()) return Collections.emptyList();
+
+        // Validate prefix immediately: skip numbers, symbols, underscores, and pure-apostrophe tokens
+        boolean hasLetter = false;
+        boolean hasLower = false;
+        boolean hasUpper = false;
+        for (int i = 0; i < prefix.length(); i++) {
+            char c = prefix.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                hasLetter = true;
+                hasLower = true;
+            } else if (c >= 'A' && c <= 'Z') {
+                hasLetter = true;
+                hasUpper = true;
+            } else if (c == '\'') {
+                // Allowed inside contractions/possessives
+            } else {
+                return Collections.emptyList();
+            }
+        }
+        if (!hasLetter) return Collections.emptyList();
+
+        String low = prefix.toLowerCase(Locale.US);
+        boolean allUpper = prefix.length() > 1 && hasUpper && !hasLower;
+        boolean firstUpper = prefix.charAt(0) >= 'A' && prefix.charAt(0) <= 'Z';
+        final String normPrev = normalizeBigramPrev(prevWord);
+        final DictSnapshot snap = this.dict;
+        final UserLearningSnapshot uSnap = learningPaused ? UserLearningSnapshot.EMPTY : this.userSnap;
+
+        List<String> out = new ArrayList<>(MAX_SUGGESTIONS);
+
+        // 1. Instant slot #0 for unambiguous QUICK_FIX / AMBIGUOUS_FIX (and contextual "its" -> "it's")
+        boolean hasImmediateFix = false;
+        if (autoCorrectEnabled) {
+            String immediate = tryImmediateFix(prefix, low, firstUpper, allUpper, normPrev);
+            if (immediate != null && !immediate.equals(prefix)) {
+                out.add(immediate);
+                hasImmediateFix = true;
+            }
+        }
+
+        // 2. Offer contraction twin for valid ambiguous words (e.g. "its" -> "it's", "were" -> "we're")
+        String hint = CONTRACTION_HINT.get(low);
+        if (hint == null && "lets".equals(low) && !hasImmediateFix) {
+            hint = "let's";
+        }
+        if (hint != null && out.size() < MAX_SUGGESTIONS) {
+            String formattedHint = applyCase(hint, firstUpper, allUpper);
+            if (!out.contains(formattedHint)) {
+                out.add(formattedHint);
+            }
+        }
+
+        // 3. Fast O(log N + K) exact prefix lookup in DictSnapshot + sorted UserLearningSnapshot
+        int maxRankSeen = Integer.MAX_VALUE;
+        int dictMatchCount = 0;
+        String[] topWords = new String[MAX_SUGGESTIONS + 2];
+        int[] topScores = new int[MAX_SUGGESTIONS + 2];
+        int topCount = 0;
+        int dictSize = snap.words.size();
+
+        // 3a. Dictionary prefix candidates
+        if (dictSize > 0) {
+            if (low.length() == 1) {
+                int c0 = radixIndex(low.charAt(0));
+                if (c0 < 26) {
+                    String[] top1 = snap.top1Words[c0];
+                    int[] top1Ranks = snap.top1Ranks[c0];
+                    for (int i = 0; i < top1.length; i++) {
+                        String w = top1[i];
+                        if (w.equals(low)) continue;
+                        int rank = top1Ranks[i];
+                        if (rank < maxRankSeen) maxRankSeen = rank;
+                        dictMatchCount++;
+                        int score = scorePrefixCandidate(w, low, rank, dictSize, uSnap, normPrev);
+                        topCount = insertTopWord(topWords, topScores, topCount, w, score);
+                    }
+                }
+            } else {
+                int rIdx = radixIndex(low.charAt(0)) * RADIX_DIM + radixIndex(low.charAt(1));
+                int lo = snap.radixStart[rIdx];
+                int hi = snap.radixEnd[rIdx];
+                if (lo < hi) {
+                    int pos = lowerBound(snap.sortedWords, lo, hi, low);
+                    for (int i = pos; i < hi; i++) {
+                        String w = snap.sortedWords[i];
+                        if (!w.startsWith(low)) break;
+                        if (w.equals(low)) continue;
+                        int rank = snap.sortedRanks[i];
+                        if (rank < maxRankSeen) maxRankSeen = rank;
+                        dictMatchCount++;
+                        int score = scorePrefixCandidate(w, low, rank, dictSize, uSnap, normPrev);
+                        topCount = insertTopWord(topWords, topScores, topCount, w, score);
+                    }
+                }
+            }
+        }
+
+        // 3b. User-learned prefix candidates (O(log U + K), completely skipped when learningPaused)
+        int userMatchCount = 0;
+        if (uSnap.sortedWords.length > 0) {
+            int uPos = lowerBound(uSnap.sortedWords, 0, uSnap.sortedWords.length, low);
+            for (int i = uPos; i < uSnap.sortedWords.length; i++) {
+                String w = uSnap.sortedWords[i];
+                if (!w.startsWith(low)) break;
+                if (w.equals(low)) continue;
+                userMatchCount++;
+                // Skip if already scored as a dictionary word (user boost was already blended in)
+                if (snap.wordSet.contains(w)) continue;
+                int boost = uSnap.sortedWordBoosts[i];
+                int score = scoreUserOnlyPrefix(w, low, boost, normPrev);
+                topCount = insertTopWord(topWords, topScores, topCount, w, score);
+            }
+        }
+
+        // 4. Smart mid-word autocorrect deferral:
+        //    Only run fuzzy typo correction in slot #0 when no strong exact prefix completions exist
+        //    (e.g., "keybo" has strong completion "keyboard" -> skip hijack; "wrold" / "fom" -> fix!).
+        boolean strongPrefix = (maxRankSeen < 6000) || (dictMatchCount >= 2 && maxRankSeen < 11000) || (userMatchCount > 0);
+        boolean ranFuzzy = false;
+        if (autoCorrectEnabled && !hasImmediateFix && !strongPrefix && low.length() >= 3 && !snap.wordSet.contains(low)) {
+            ranFuzzy = true;
+            String fix = autoCorrect(prefix, prevWord);
+            if (fix != null && !fix.equals(prefix) && !out.contains(fix)) {
+                out.add(0, fix);
+                if (out.size() > MAX_SUGGESTIONS) {
+                    out.remove(out.size() - 1);
+                }
+            }
+        }
+
+        // 5. Append top prefix completions
+        for (int i = 0; i < topCount && out.size() < MAX_SUGGESTIONS; i++) {
+            String formatted = applyCase(topWords[i], firstUpper, allUpper);
+            if (!out.contains(formatted)) {
+                out.add(formatted);
+            }
+        }
+
+        // 6. Fallback proximity correction when strip still has < 2 suggestions on an unknown 3+ char token
+        if (out.size() < 2 && low.length() >= 3 && !ranFuzzy && !hasImmediateFix && !snap.wordSet.contains(low)) {
+            DpScratch scratch = DP_SCRATCH.get();
+            String corr = findBestCorrection(low, normPrev, snap, geoLut, scratch);
+            if (corr != null && !corr.equals(low)) {
+                String formatted = applyCase(corr, firstUpper, allUpper);
+                if (!out.contains(formatted)) {
+                    out.add(formatted);
+                }
+            }
+        }
+        return out;
+    }
+
+    // ===================== CONTEXTUAL BIGRAM HELPERS (SHARED WITH SwipeDecoder) =====================
+
+    /**
+     * Normalizes a previous word for bigram lookup, returning null if empty or sentence-ending.
+     */
+    String normalizeBigramPrev(String prevWord) {
+        if (prevWord == null) return null;
+        String trimmed = prevWord.trim();
+        if (trimmed.isEmpty() || endsSentence(trimmed)) return null;
+        String stripped = stripTrailingPunct(trimmed);
+        if (stripped.isEmpty()) return null;
+        return stripped.toLowerCase(Locale.US);
+    }
+
+    /**
+     * Returns smoothed contextual bigram affinity in [0.0f, 1.0f] for `candidateLower` following `normPrev`.
+     * Respects `learningPaused` strictly.
+     */
+    float bigramBonusNormalized(String normPrev, String candidateLower) {
+        if (normPrev == null || candidateLower == null) return 0f;
+        float staticScore = 0f;
+        String[] builtIn = STATIC_BIGRAMS.get(normPrev);
+        if (builtIn != null) {
+            for (int i = 0; i < builtIn.length; i++) {
+                if (builtIn[i].equals(candidateLower)) {
+                    staticScore = Math.max(0.25f, 0.85f - i * 0.13f);
+                    break;
+                }
+            }
+        }
+
+        float userScore = 0f;
+        if (!learningPaused) {
+            BigramEntry[] learned = userSnap.bigrams.get(normPrev);
+            if (learned != null) {
+                int uc = findUserBigramCount(learned, candidateLower);
+                if (uc > 0) {
+                    if (uc <= USER_BIGRAM_INITIAL_BOOST) {
+                        userScore = 0.30f;
+                    } else {
+                        userScore = Math.min(0.90f, 0.30f + (uc - USER_BIGRAM_INITIAL_BOOST) * 0.10f);
+                    }
+                }
+            }
+        }
+
+        if (staticScore == 0f) return userScore;
+        if (userScore == 0f) return staticScore;
+        return Math.min(1.0f, Math.max(staticScore, userScore) + Math.min(staticScore, userScore) * 0.35f);
+    }
+
+    private String tryImmediateFix(String rawWord, String low, boolean firstUpper, boolean allUpper, String normPrev) {
+        String quick = QUICK_FIX.get(low);
+        if (quick != null) {
+            if (allUpper && rawWord.length() <= 5 && (quick.indexOf('\'') >= 0 || "helo".equals(low))) {
+                return null;
+            }
+            String formatted = applyCase(quick, firstUpper, allUpper);
+            return formatted.equals(rawWord) ? null : formatted;
+        }
+        String ambig = AMBIGUOUS_FIX.get(low);
+        if (ambig != null) {
+            if (allUpper || isUserLearned(low) || shouldSkipAmbiguousFix(low, normPrev)) {
+                return null;
+            }
+            String formatted = applyCase(ambig, firstUpper, allUpper);
+            return formatted.equals(rawWord) ? null : formatted;
+        }
+        if ("its".equals(low) && !allUpper && normPrev != null && !isUserLearned(low)) {
+            if (ITS_CONTRACTION_PREV.contains(normPrev)) {
+                String formatted = applyCase("it's", firstUpper, false);
+                return formatted.equals(rawWord) ? null : formatted;
+            }
+        }
+        return null;
+    }
+
+    private boolean shouldSkipAmbiguousFix(String low, String normPrev) {
+        if (normPrev == null) return false;
+        if ("lets".equals(low)) {
+            if (LETS_VERB_PREV.contains(normPrev)) return true;
+            return bigramBonusNormalized(normPrev, "lets") > bigramBonusNormalized(normPrev, "let's");
+        }
+        if ("ill".equals(low)) {
+            if (ILL_ADJ_PREV.contains(normPrev)) return true;
+            return bigramBonusNormalized(normPrev, "ill") > bigramBonusNormalized(normPrev, "i'll");
+        }
+        if ("id".equals(low)) {
+            if (ID_NOUN_PREV.contains(normPrev)) return true;
+            return bigramBonusNormalized(normPrev, "id") > bigramBonusNormalized(normPrev, "i'd");
+        }
+        return false;
+    }
+
+    private int scorePrefixCandidate(String w, String low, int rank, int dictSize,
+                                     UserLearningSnapshot uSnap, String normPrev) {
+        int score = (dictSize - rank) * 2 - (w.length() - low.length()) * 140;
+        Integer ub = uSnap.boostMap.get(w);
+        if (ub != null && ub > 0) {
+            if (ub <= USER_WORD_INITIAL_BOOST) {
+                score += 1800;
+            } else {
+                score += Math.min(18000, 1800 + (ub - USER_WORD_INITIAL_BOOST) * 900);
+            }
+        }
+        if (normPrev != null) {
+            float bg = bigramBonusNormalized(normPrev, w);
+            if (bg > 0f) {
+                score += (int) (bg * 14000f);
+            }
+        }
+        return score;
+    }
+
+    private int scoreUserOnlyPrefix(String w, String low, int boost, String normPrev) {
+        int extraPen = (w.length() - low.length()) * 100;
+        int score;
+        if (boost <= USER_WORD_INITIAL_BOOST) {
+            score = 12000 - extraPen;
+        } else {
+            score = Math.min(42000, 14000 + (boost - USER_WORD_INITIAL_BOOST) * 1800) - extraPen;
+        }
+        if (normPrev != null) {
+            float bg = bigramBonusNormalized(normPrev, w);
+            if (bg > 0f) {
+                score += (int) (bg * 14000f);
+            }
+        }
+        return score;
+    }
+
+    private boolean isUserLearned(String low) {
+        if (learningPaused) return false;
+        Integer ub = userSnap.boostMap.get(low);
+        return ub != null && ub >= 2;
+    }
+
+    private static boolean isValidApostropheForm(String low, boolean firstUpper, DictSnapshot snap) {
+        int ap = low.indexOf('\'');
+        if (ap <= 0) return false;
+        if (low.indexOf('\'', ap + 1) >= 0) return false;
+        String stem = low.substring(0, ap);
+        String suffix = low.substring(ap + 1);
+        boolean validSuffix = "s".equals(suffix) || "d".equals(suffix)
+                || "ll".equals(suffix) || "re".equals(suffix)
+                || "ve".equals(suffix) || "m".equals(suffix)
+                || (suffix.isEmpty() && stem.endsWith("s"));
+        if (!validSuffix) return false;
+        if (snap.wordSet.contains(stem)) return true;
+        return firstUpper && stem.length() >= 2;
+    }
+
+    // ===================== BANDED PROXIMITY DP + BITMASK PRUNING + SPLIT RECOVERY =====================
+
+    private String findBestCorrection(String low, String normPrev, DictSnapshot snap,
+                                      GeoLut lut, DpScratch scratch) {
+        scratch.lastBestEd = Float.MAX_VALUE;
+        if (snap.words.isEmpty()) return null;
+        int len = low.length();
+
+        float maxAllowedCost;
+        int maxRank;
+        int maxBitDiff;
+        if (len <= 3) {
+            maxAllowedCost = 0.78f;
+            maxRank = 5000;
+            maxBitDiff = 2;
+        } else if (len == 4) {
+            maxAllowedCost = 1.18f;
+            maxRank = 7500;
+            maxBitDiff = 4;
+        } else if (len == 5) {
+            maxAllowedCost = 1.45f;
+            maxRank = 9500;
+            maxBitDiff = 4;
+        } else {
+            maxAllowedCost = 2.05f;
+            maxRank = 11000;
+            maxBitDiff = 4;
+        }
+
+        // Count consecutive duplicates in `low` for mathematically exact deletion lower-bound pruning
+        int lowDupCount = 0;
+        for (int i = 1; i < len; i++) {
+            if (low.charAt(i) == low.charAt(i - 1)) lowDupCount++;
+        }
+
+        int maxDelta = (0.45f * 2f <= maxAllowedCost) ? 2 : 1;
+        int minLen = Math.max(2, len - maxDelta);
+        int maxLen = Math.min(MAX_WORD_LEN, len + maxDelta);
+        char a0 = low.charAt(0);
+        char a1 = len >= 2 ? low.charAt(1) : 0;
+        int lowMask = letterBitmask(low);
+
+        float[] prev2 = scratch.prev2;
+        float[] prev1 = scratch.prev1;
+        float[] curr = scratch.curr;
+
+        String bestWord = null;
+        float bestScore = Float.MAX_VALUE;
+        float bestEd = Float.MAX_VALUE;
+        double logDenom = Math.log(maxRank + 2.0);
+
+        for (int clen = minLen; clen <= maxLen; clen++) {
+            int diff = clen - len;
+            if (diff < 0) {
+                int delN = -diff;
+                float minDelCost = Math.min(delN, lowDupCount) * 0.45f
+                        + Math.max(0, delN - lowDupCount) * 1.0f;
+                if (minDelCost > maxAllowedCost) continue;
+            } else if (diff > 0) {
+                if (diff * 0.45f > maxAllowedCost) continue;
+            }
+
+            String[] bucket = snap.byLengthWords[clen];
+            if (bucket == null || bucket.length == 0) continue;
+            int[] ranks = snap.byLengthRanks[clen];
+            int[] masks = snap.byLengthMasks[clen];
+            int bucketLen = bucket.length;
+
+            for (int bi = 0; bi < bucketLen; bi++) {
+                int rank = ranks[bi];
+                // Length buckets preserve strict rank order, so stop immediately once rank >= maxRank
+                if (rank >= maxRank) break;
+
+                // 1-instruction 26-bit letter-presence bitmask prune
+                if (Integer.bitCount(lowMask ^ masks[bi]) > maxBitDiff) continue;
+
+                String cand = bucket[bi];
+                if (cand.equals(low)) continue;
+
+                // Fast first-char proximity filter (using 26x26 LUT) for 4+ letter words
+                if (len >= 4) {
+                    char b0 = cand.charAt(0);
+                    if (a0 != b0 && lut.dist(a0, b0) > 1.55f) {
+                        char b1 = clen >= 2 ? cand.charAt(1) : 0;
+                        boolean firstSwap = (a0 == b1 && a1 == b0);
+                        boolean omittedFirst = (a0 == b1 && clen == len + 1);
+                        boolean extraFirst = (a1 == b0 && clen == len - 1);
+                        if (!firstSwap && !omittedFirst && !extraFirst) {
+                            continue;
+                        }
+                    }
+                }
+
+                float ed = proximityEditDistance(low, cand, maxAllowedCost, lut, prev2, prev1, curr);
+                if (ed <= maxAllowedCost) {
+                    float freqBias = (float) (0.28 * (Math.log(rank + 2.0) / logDenom));
+                    float bgBonus = (normPrev != null) ? bigramBonusNormalized(normPrev, cand) : 0f;
+                    float score = ed + freqBias - bgBonus * 0.24f;
+                    if (score < bestScore) {
+                        bestScore = score;
+                        bestWord = cand;
+                        bestEd = ed;
+                    }
+                }
+            }
+        }
+        scratch.lastBestEd = bestEd;
+        return bestWord;
+    }
+
+    /**
+     * Fast 2-word missed-space split recovery (e.g. "inthe"->"in the", "ofthe"->"of the").
+     */
+    private static String findBestSpaceSplit(String low, DictSnapshot snap) {
+        int len = low.length();
+        if (len < 4 || len > 18 || snap.wordRank.isEmpty()) return null;
+
+        String bestSplit = null;
+        float bestScore = Float.MAX_VALUE;
+        double logNorm = Math.log(3002.0);
+
+        for (int k = 1; k < len; k++) {
+            int rightLen = len - k;
+            String left = low.substring(0, k);
+            if (k == 1 && !("a".equals(left) || "i".equals(left))) continue;
+            String right = low.substring(k);
+            if (rightLen == 1 && !("a".equals(right) || "i".equals(right))) continue;
+
+            Integer rLeftObj = snap.wordRank.get(left);
+            if (rLeftObj == null) continue;
+            Integer rRightObj = snap.wordRank.get(right);
+            if (rRightObj == null) continue;
+
+            int rLeft = rLeftObj;
+            int rRight = rRightObj;
+
+            // Check static bigram affinity for the pair
+            boolean isStaticPair = false;
+            String[] nexts = STATIC_BIGRAMS.get(left);
+            if (nexts != null && containsString(nexts, right)) {
+                isStaticPair = true;
+            }
+
+            // Require either a known static bigram of common words, or two ultra-high-frequency words
+            if (isStaticPair) {
+                if (rLeft >= 2500 || rRight >= 2500) continue;
+            } else {
+                if (rLeft >= 300 || rRight >= 300) continue;
+            }
+
+            float score = (float) ((Math.log(rLeft + 2.0) + Math.log(rRight + 2.0)) / logNorm)
+                    - (isStaticPair ? 0.55f : 0f);
+            if (score < bestScore) {
+                bestScore = score;
+                bestSplit = left + " " + right;
+            }
+        }
+        return bestSplit;
+    }
+
+    /**
+     * Ukkonen banded (|i - j| <= DP_BAND) keyboard-proximity weighted Damerau-Levenshtein
+     * distance using the precomputed 26x26 GeoLut and zero per-call allocations.
+     */
+    private static float proximityEditDistance(String a, String b, float maxCost, GeoLut lut,
+                                               float[] prev2, float[] prev1, float[] curr) {
+        int la = a.length();
+        int lb = b.length();
+        if (Math.abs(la - lb) > 2) return maxCost + 1f;
+
+        final float inf = maxCost + 2f;
+        final float[] subLut = lut.subCost;
+
+        int initMax = Math.min(lb, DP_BAND + 1);
+        for (int j = 0; j <= initMax; j++) {
+            prev1[j] = (j <= DP_BAND) ? j : inf;
+        }
+        for (int j = 0; j <= lb; j++) {
+            prev2[j] = inf;
+        }
+
+        for (int i = 1; i <= la; i++) {
+            char ca = a.charAt(i - 1);
+            char caPrev = (i > 1) ? a.charAt(i - 2) : 0;
+            float delCost = (ca == caPrev) ? 0.45f : 1.0f;
+            int caRow = (ca >= 'a' && ca <= 'z') ? (ca - 'a') * 26 : -1;
+
+            int jMin = Math.max(1, i - DP_BAND);
+            int jMax = Math.min(lb, i + DP_BAND);
+
+            curr[jMin - 1] = (jMin == 1) ? i : inf;
+            if (jMax < lb) {
+                curr[jMax + 1] = inf;
+            }
+
+            float rowMin = (jMin == 1) ? i : inf;
+
+            for (int j = jMin; j <= jMax; j++) {
+                char cb = b.charAt(j - 1);
+                char cbPrev = (j > 1) ? b.charAt(j - 2) : 0;
+
+                float subCost;
+                if (ca == cb) {
+                    subCost = 0f;
+                } else if (caRow >= 0 && cb >= 'a' && cb <= 'z') {
+                    subCost = subLut[caRow + (cb - 'a')];
+                } else {
+                    subCost = 1.15f;
+                }
+
+                float insCost = (cb == cbPrev) ? 0.45f : 0.95f;
+
+                float del = prev1[j] + delCost;
+                float ins = curr[j - 1] + insCost;
+                float sub = prev1[j - 1] + subCost;
+                float v = Math.min(sub, Math.min(del, ins));
+
+                // Adjacent character transposition
+                if (i > 1 && j > 1 && ca == cbPrev && caPrev == cb) {
+                    float tr = prev2[j - 2] + 0.55f;
+                    if (tr < v) v = tr;
+                }
+
+                curr[j] = v;
+                if (v < rowMin) rowMin = v;
+            }
+
+            if (rowMin > maxCost) return maxCost + 1f;
+
+            float[] tmp = prev2;
+            prev2 = prev1;
+            prev1 = curr;
+            curr = tmp;
+        }
+        return prev1[lb];
+    }
+
+    // ===================== STRING, CASING & INDEX UTILITIES =====================
+
+    private static boolean endsSentence(String s) {
+        int i = s.length() - 1;
+        // Skip trailing closing quotes/brackets
+        while (i >= 0) {
+            char c = s.charAt(i);
+            if (c == '"' || c == '\'' || c == ')' || c == ']' || c == '}'
+                    || c == '\u201D' || c == '\u2019') {
+                i--;
+            } else {
+                break;
+            }
+        }
+        if (i < 0) return false;
+        char last = s.charAt(i);
+        return last == '.' || last == '!' || last == '?' || last == '\u2026' || last == '\n';
     }
 
     private static String stripTrailingPunct(String s) {
@@ -598,343 +1574,6 @@ public final class WordEngine {
         return w;
     }
 
-    /**
-     * AI Autocorrect: returns corrected word if `rawWord` is a clear typo or contraction,
-     * or null if `rawWord` is already valid, an acronym/camelCase/token with digits, or user-learned.
-     */
-    public String autoCorrect(String rawWord) {
-        if (rawWord == null || rawWord.isEmpty()) return null;
-
-        // Never mangle words containing digits or non-letter/non-apostrophe symbols (e.g. v2, mp3, sha256)
-        boolean hasLower = false;
-        boolean hasUpperAfterFirst = false;
-        boolean hasUpper = false;
-        boolean hasApostrophe = false;
-        for (int i = 0; i < rawWord.length(); i++) {
-            char c = rawWord.charAt(i);
-            if (c >= 'a' && c <= 'z') {
-                hasLower = true;
-            } else if (c >= 'A' && c <= 'Z') {
-                hasUpper = true;
-                if (i > 0) hasUpperAfterFirst = true;
-            } else if (c == '\'') {
-                hasApostrophe = true;
-            } else {
-                // Digits, underscores, hyphens, non-ASCII symbols -> leave untouched
-                return null;
-            }
-        }
-
-        // Preserve camelCase / PascalCase brand & code identifiers (iPhone, GitHub, macOS, camelCase)
-        if (hasUpperAfterFirst && hasLower) {
-            return null;
-        }
-
-        String low = rawWord.toLowerCase(Locale.US);
-        boolean allUpper = rawWord.length() > 1 && hasUpper && !hasLower;
-        boolean firstUpper = rawWord.charAt(0) >= 'A' && rawWord.charAt(0) <= 'Z';
-
-        // 1. Unambiguous fast-path contractions & notorious typos (always applies, including "i" -> "I")
-        String quick = QUICK_FIX.get(low);
-        if (quick != null) {
-            if (quick.equals(rawWord)) return null;
-            // Don't mangle short ALL-CAPS acronyms if they happen to collide, except clear typos like TEH/ADN
-            if (allUpper) return quick.toUpperCase(Locale.US);
-            if (firstUpper && !quick.isEmpty()) {
-                return Character.toUpperCase(quick.charAt(0)) + quick.substring(1);
-            }
-            return quick;
-        }
-
-        // 2. Ambiguous contractions ("im"->"I'm", "ill"->"I'll", "id"->"I'd", "cant"->"can't", etc.)
-        //    Skip on ALL-CAPS (ID, IM, ILL) and honor user undo/learning (userBoost >= 2)
-        String ambig = AMBIGUOUS_FIX.get(low);
-        if (ambig != null) {
-            if (allUpper) return null;
-            if (isUserLearned(low)) return null;
-            if (ambig.equals(rawWord)) return null;
-            if (firstUpper && !ambig.isEmpty()) {
-                return Character.toUpperCase(ambig.charAt(0)) + ambig.substring(1);
-            }
-            return ambig;
-        }
-
-        // 3. Protect short ALL-CAPS acronyms (API, SQL, SSH, GPU, CLI, JSON, YAML, TOML, HTTP, HTTPS)
-        if (allUpper && rawWord.length() <= 5) {
-            return null;
-        }
-
-        // Never fuzzy-autocorrect 1-2 letter tokens (gg, js, py, rs, dm, fr, rn)
-        if (low.length() < 3 || low.length() > 20) return null;
-
-        final DictSnapshot snap = this.dict;
-
-        // 4. Already valid in dictionary?
-        if (snap.wordSet.contains(low)) return null;
-
-        // 5. Valid possessives & contractions (e.g. dog's, user's, app's, John's, boss's, students')
-        if (hasApostrophe && isValidApostropheForm(low, firstUpper, snap)) {
-            return null;
-        }
-
-        // 6. Explicitly learned / undone by user >= 2 times?
-        if (isUserLearned(low)) return null;
-
-        // 7. Proximity-weighted Damerau-Levenshtein typo correction from dictionary
-        String best = findBestCorrection(low, snap);
-        if (best == null || best.equals(low)) return null;
-        return applyCase(best, firstUpper, allUpper);
-    }
-
-    private boolean isUserLearned(String low) {
-        synchronized (userBoost) {
-            Integer ub = userBoost.get(low);
-            return ub != null && ub >= 2;
-        }
-    }
-
-    private static boolean isValidApostropheForm(String low, boolean firstUpper, DictSnapshot snap) {
-        int ap = low.indexOf('\'');
-        if (ap <= 0) return false;
-        // Reject multiple apostrophes unless e.g. o'clock (already in dict)
-        if (low.indexOf('\'', ap + 1) >= 0) return false;
-        String stem = low.substring(0, ap);
-        String suffix = low.substring(ap + 1);
-        boolean validSuffix = "s".equals(suffix) || "d".equals(suffix)
-                || "ll".equals(suffix) || "re".equals(suffix)
-                || "ve".equals(suffix) || "m".equals(suffix)
-                || (suffix.isEmpty() && stem.endsWith("s"));
-        if (!validSuffix) return false;
-        if (snap.wordSet.contains(stem)) return true;
-        // Capitalized proper-noun possessive like "John's", "Alex's", "Termux's"
-        return firstUpper && stem.length() >= 2;
-    }
-
-    private static String findBestCorrection(String low, DictSnapshot snap) {
-        if (snap.words.isEmpty()) return null;
-        int len = low.length();
-        // Tighter thresholds for 3-4 letter words prevent false positives on slang/dev terms
-        float maxAllowedCost;
-        int maxRank;
-        if (len <= 3) {
-            maxAllowedCost = 0.78f;
-            maxRank = 5000;
-        } else if (len == 4) {
-            maxAllowedCost = 1.18f;
-            maxRank = 7500;
-        } else if (len == 5) {
-            maxAllowedCost = 1.45f;
-            maxRank = 9500;
-        } else {
-            maxAllowedCost = 2.05f;
-            maxRank = 11000;
-        }
-
-        int minLen = Math.max(2, len - 2);
-        int maxLen = Math.min(MAX_WORD_LEN, len + 2);
-        char a0 = low.charAt(0);
-        char a1 = len >= 2 ? low.charAt(1) : 0;
-
-        // Reusable zero-allocation DP row buffers
-        float[] prev2 = new float[MAX_WORD_LEN + 2];
-        float[] prev1 = new float[MAX_WORD_LEN + 2];
-        float[] curr = new float[MAX_WORD_LEN + 2];
-
-        String bestWord = null;
-        float bestScore = Float.MAX_VALUE;
-        double logDenom = Math.log(maxRank + 2.0);
-
-        for (int clen = minLen; clen <= maxLen; clen++) {
-            List<String> bucket = snap.byLength[clen];
-            if (bucket == null || bucket.isEmpty()) continue;
-
-            for (int bi = 0; bi < bucket.size(); bi++) {
-                String cand = bucket.get(bi);
-                Integer rankObj = snap.wordRank.get(cand);
-                int rank = rankObj != null ? rankObj : maxRank;
-                // Length buckets preserve rank order, so once rank exceeds maxRank we can stop!
-                if (rank >= maxRank) break;
-
-                if (cand.equals(low)) continue;
-
-                // Fast first-char proximity filter for 5+ letter words, while preserving:
-                // 1) adjacent first-key substitution, 2) first-2 transposition,
-                // 3) omitted first char ("eyboard"->"keyboard"), 4) extra first char ("skeyboard"->"keyboard")
-                if (len >= 5) {
-                    char b0 = cand.charAt(0);
-                    if (a0 != b0 && keyDist(a0, b0) > 1.55f) {
-                        char b1 = clen >= 2 ? cand.charAt(1) : 0;
-                        boolean firstSwap = (a0 == b1 && a1 == b0);
-                        boolean omittedFirst = (a0 == b1 && clen == len + 1);
-                        boolean extraFirst = (a1 == b0 && clen == len - 1);
-                        if (!firstSwap && !omittedFirst && !extraFirst) {
-                            continue;
-                        }
-                    }
-                }
-
-                float ed = proximityEditDistance(low, cand, maxAllowedCost, prev2, prev1, curr);
-                if (ed <= maxAllowedCost) {
-                    float freqBias = (float) (0.28 * (Math.log(rank + 2.0) / logDenom));
-                    float score = ed + freqBias;
-                    if (score < bestScore) {
-                        bestScore = score;
-                        bestWord = cand;
-                    }
-                }
-            }
-        }
-        return bestWord;
-    }
-
-    /**
-     * Suggests top 3 completions / typo corrections while actively typing a word.
-     * Slot #0 is the primary autocorrect candidate when the typed word has a typo!
-     */
-    public List<String> suggest(String prefix, boolean autoCorrectEnabled) {
-        if (prefix == null || prefix.isEmpty()) return Collections.emptyList();
-        String low = prefix.toLowerCase(Locale.US);
-        boolean allUpper = prefix.length() > 1 && prefix.equals(prefix.toUpperCase(Locale.US));
-        boolean firstUpper = Character.isUpperCase(prefix.charAt(0));
-
-        List<String> out = new ArrayList<>(MAX_SUGGESTIONS);
-        boolean ranAutoCorrect = false;
-
-        // If AI autocorrect has a strong fix for this exact word, put it in slot #0
-        if (autoCorrectEnabled) {
-            ranAutoCorrect = true;
-            String fix = autoCorrect(prefix);
-            if (fix != null && !fix.equals(prefix)) {
-                out.add(fix);
-            }
-        }
-
-        // Offer contraction twin for valid ambiguous words (e.g. "its" -> "it's", "were" -> "we're")
-        String hint = CONTRACTION_HINT.get(low);
-        if (hint != null && out.size() < MAX_SUGGESTIONS) {
-            String formattedHint = applyCase(hint, firstUpper, allUpper);
-            if (!out.contains(formattedHint)) {
-                out.add(formattedHint);
-            }
-        }
-
-        List<Scored> matches = new ArrayList<>(28);
-        Set<String> seen = new HashSet<>(32);
-
-        synchronized (userBoost) {
-            for (Map.Entry<String, Integer> e : userBoost.entrySet()) {
-                String w = e.getKey();
-                if (w.startsWith(low) && !w.equals(low) && seen.add(w)) {
-                    matches.add(new Scored(w, 60000 + e.getValue() * 200 - (w.length() - low.length()) * 10));
-                }
-            }
-        }
-
-        final DictSnapshot snap = this.dict;
-        List<String> words = snap.words;
-        int size = words.size();
-        int dictFound = 0;
-        for (int i = 0; i < size; i++) {
-            String w = words.get(i);
-            if (w.startsWith(low)) {
-                if (w.equals(low)) continue;
-                if (seen.add(w)) {
-                    int score = (size - i) * 2 - (w.length() - low.length()) * 140;
-                    matches.add(new Scored(w, score));
-                }
-                if (++dictFound >= 24) break;
-            }
-        }
-
-        Collections.sort(matches, (a, b) -> Integer.compare(b.score, a.score));
-        for (Scored s : matches) {
-            String formatted = applyCase(s.word, firstUpper, allUpper);
-            if (!out.contains(formatted)) {
-                out.add(formatted);
-                if (out.size() >= MAX_SUGGESTIONS) break;
-            }
-        }
-
-        // If still fewer than 2 suggestions and word >= 3 chars, add proximity typo match
-        if (out.size() < 2 && low.length() >= 3 && !ranAutoCorrect && !snap.wordSet.contains(low)) {
-            String corr = findBestCorrection(low, snap);
-            if (corr != null && !corr.equals(low)) {
-                String formatted = applyCase(corr, firstUpper, allUpper);
-                if (!out.contains(formatted)) out.add(formatted);
-            }
-        }
-        return out;
-    }
-
-    /**
-     * Zero-allocation QWERTY keyboard-proximity weighted Damerau-Levenshtein distance
-     * with reduced cost for missing/extra repeated letters and early cutoff.
-     */
-    private static float proximityEditDistance(String a, String b, float maxCost,
-                                               float[] prev2, float[] prev1, float[] curr) {
-        int la = a.length(), lb = b.length();
-        if (Math.abs(la - lb) > 2) return maxCost + 1f;
-
-        for (int j = 0; j <= lb; j++) {
-            prev1[j] = j;
-            prev2[j] = maxCost + 2f;
-        }
-
-        for (int i = 1; i <= la; i++) {
-            char ca = a.charAt(i - 1);
-            char caPrev = (i > 1) ? a.charAt(i - 2) : 0;
-            curr[0] = i;
-            float rowMin = curr[0];
-
-            for (int j = 1; j <= lb; j++) {
-                char cb = b.charAt(j - 1);
-                char cbPrev = (j > 1) ? b.charAt(j - 2) : 0;
-
-                float subCost;
-                if (ca == cb) {
-                    subCost = 0f;
-                } else {
-                    float kd = keyDist(ca, cb);
-                    // Adjacent keys on QWERTY cost only 0.58 instead of 1.0
-                    subCost = (kd <= 1.25f) ? 0.58f : (kd <= 1.75f ? 0.85f : 1.15f);
-                }
-
-                // Missing or accidental repeated letters (e.g. "helo"->"hello", "helllo"->"hello")
-                float delCost = (ca == caPrev) ? 0.45f : 1.0f;
-                float insCost = (cb == cbPrev) ? 0.45f : 0.95f;
-
-                float del = prev1[j] + delCost;
-                float ins = curr[j - 1] + insCost;
-                float sub = prev1[j - 1] + subCost;
-                float v = Math.min(sub, Math.min(del, ins));
-
-                // Adjacent character transposition (e.g. "teh"->"the", "keybaord"->"keyboard", "swpie"->"swipe")
-                if (i > 1 && j > 1 && ca == cbPrev && caPrev == cb) {
-                    v = Math.min(v, prev2[j - 2] + 0.55f);
-                }
-
-                curr[j] = v;
-                if (v < rowMin) rowMin = v;
-            }
-
-            if (rowMin > maxCost) return maxCost + 1f;
-
-            // Rotate row buffers (prev2 <- prev1 <- curr) without allocating
-            float[] tmp = prev2;
-            prev2 = prev1;
-            prev1 = curr;
-            curr = tmp;
-        }
-        return prev1[lb];
-    }
-
-    private static float keyDist(char a, char b) {
-        if (a < 'a' || a > 'z' || b < 'a' || b > 'z') return 3f;
-        float dx = QWERTY_X[a - 'a'] - QWERTY_X[b - 'a'];
-        float dy = QWERTY_Y[a - 'a'] - QWERTY_Y[b - 'a'];
-        return (float) Math.sqrt(dx * dx + dy * dy);
-    }
-
     private static String applyCase(String word, boolean firstUpper, boolean allUpper) {
         if (allUpper) return word.toUpperCase(Locale.US);
         if ("i".equals(word)) return "I";
@@ -943,6 +1582,96 @@ public final class WordEngine {
             return Character.toUpperCase(word.charAt(0)) + word.substring(1);
         }
         return word;
+    }
+
+    private static String applySplitCase(String split, boolean firstUpper, boolean allUpper) {
+        if (allUpper) return split.toUpperCase(Locale.US);
+        int sp = split.indexOf(' ');
+        if (sp <= 0) return applyCase(split, firstUpper, false);
+        String left = applyCase(split.substring(0, sp), firstUpper, false);
+        String right = applyCase(split.substring(sp + 1), false, false);
+        return left + " " + right;
+    }
+
+    private static int letterBitmask(String s) {
+        int mask = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 'a' && c <= 'z') {
+                mask |= (1 << (c - 'a'));
+            }
+        }
+        return mask;
+    }
+
+    private static int radixIndex(char c) {
+        return (c >= 'a' && c <= 'z') ? (c - 'a') : 26;
+    }
+
+    private static int lowerBound(String[] arr, int lo, int hi, String key) {
+        int l = lo;
+        int r = hi;
+        while (l < r) {
+            int mid = (l + r) >>> 1;
+            if (arr[mid].compareTo(key) < 0) {
+                l = mid + 1;
+            } else {
+                r = mid;
+            }
+        }
+        return l;
+    }
+
+    private static int insertTopWord(String[] words, int[] scores, int count, String word, int score) {
+        int cap = words.length;
+        // Check duplicate
+        for (int i = 0; i < count; i++) {
+            if (words[i].equals(word)) {
+                if (score <= scores[i]) return count;
+                scores[i] = score;
+                int p = i;
+                while (p > 0 && scores[p] > scores[p - 1]) {
+                    int ts = scores[p];
+                    scores[p] = scores[p - 1];
+                    scores[p - 1] = ts;
+                    String tw = words[p];
+                    words[p] = words[p - 1];
+                    words[p - 1] = tw;
+                    p--;
+                }
+                return count;
+            }
+        }
+        int pos;
+        if (count < cap) {
+            pos = count++;
+        } else if (score <= scores[cap - 1]) {
+            return count;
+        } else {
+            pos = cap - 1;
+        }
+        while (pos > 0 && score > scores[pos - 1]) {
+            scores[pos] = scores[pos - 1];
+            words[pos] = words[pos - 1];
+            pos--;
+        }
+        scores[pos] = score;
+        words[pos] = word;
+        return count;
+    }
+
+    private static int findUserBigramCount(BigramEntry[] entries, String word) {
+        for (int i = 0; i < entries.length; i++) {
+            if (entries[i].word.equals(word)) return entries[i].count;
+        }
+        return 0;
+    }
+
+    private static boolean containsString(String[] arr, String target) {
+        for (int i = 0; i < arr.length; i++) {
+            if (arr[i].equals(target)) return true;
+        }
+        return false;
     }
 
     private static boolean isValidWordToken(String s, int minLen, int maxLen) {
@@ -956,12 +1685,82 @@ public final class WordEngine {
         return true;
     }
 
-    // ===================== BOUNDED LOCAL PERSISTENCE =====================
+    // ===================== IMMUTABLE USER SNAPSHOT BUILDERS =====================
 
-    private void loadUserLearningFromDisk(File file) {
-        if (file == null || !file.isFile()) return;
+    private UserLearningSnapshot buildFullUserSnapshotLocked() {
+        Map<String, Integer> boostCopy = Collections.unmodifiableMap(new HashMap<>(userBoost));
+        String[] sortedW = userBoost.keySet().toArray(new String[0]);
+        Arrays.sort(sortedW);
+        int[] sortedB = new int[sortedW.length];
+        for (int i = 0; i < sortedW.length; i++) {
+            Integer v = userBoost.get(sortedW[i]);
+            sortedB[i] = v != null ? v : 0;
+        }
+
+        Map<String, BigramEntry[]> bgCopy = new HashMap<>(userBigrams.size() * 2 + 1);
+        for (Map.Entry<String, Map<String, Integer>> e : userBigrams.entrySet()) {
+            bgCopy.put(e.getKey(), toSortedBigramArray(e.getValue()));
+        }
+        return new UserLearningSnapshot(boostCopy, sortedW, sortedB, Collections.unmodifiableMap(bgCopy));
+    }
+
+    private UserLearningSnapshot buildWordUpdatedSnapshotLocked(UserLearningSnapshot prev) {
+        Map<String, Integer> boostCopy = Collections.unmodifiableMap(new HashMap<>(userBoost));
+        String[] sortedW = userBoost.keySet().toArray(new String[0]);
+        Arrays.sort(sortedW);
+        int[] sortedB = new int[sortedW.length];
+        for (int i = 0; i < sortedW.length; i++) {
+            Integer v = userBoost.get(sortedW[i]);
+            sortedB[i] = v != null ? v : 0;
+        }
+        return new UserLearningSnapshot(boostCopy, sortedW, sortedB, prev.bigrams);
+    }
+
+    private UserLearningSnapshot buildBigramUpdatedSnapshotLocked(UserLearningSnapshot prev,
+                                                                  String key,
+                                                                  Map<String, Integer> inner,
+                                                                  String evictedKey) {
+        Map<String, BigramEntry[]> bgCopy = new HashMap<>(prev.bigrams);
+        if (evictedKey != null) {
+            bgCopy.remove(evictedKey);
+        }
+        // Defensive cleanup in case userBigrams shrank by more than one key
+        if (bgCopy.size() > userBigrams.size()) {
+            bgCopy.keySet().retainAll(userBigrams.keySet());
+        }
+        bgCopy.put(key, toSortedBigramArray(inner));
+        return new UserLearningSnapshot(prev.boostMap, prev.sortedWords, prev.sortedWordBoosts,
+                Collections.unmodifiableMap(bgCopy));
+    }
+
+    private static BigramEntry[] toSortedBigramArray(Map<String, Integer> inner) {
+        if (inner == null || inner.isEmpty()) return new BigramEntry[0];
+        BigramEntry[] arr = new BigramEntry[inner.size()];
+        int idx = 0;
+        for (Map.Entry<String, Integer> e : inner.entrySet()) {
+            arr[idx++] = new BigramEntry(e.getKey(), e.getValue());
+        }
+        Arrays.sort(arr, (a, b) -> Integer.compare(b.count, a.count));
+        return arr;
+    }
+
+    // ===================== BOUNDED ATOMIC LOCAL PERSISTENCE =====================
+
+    private static void loadUserLearningIntoMaps(File file,
+                                                 Map<String, Integer> outBoost,
+                                                 Map<String, Map<String, Integer>> outBigrams) {
+        if (file == null) return;
+        File src = file;
+        if (!src.isFile()) {
+            File bak = new File(file.getParentFile(), file.getName() + ".bak");
+            if (bak.isFile()) {
+                src = bak;
+            } else {
+                return;
+            }
+        }
         try (BufferedReader br = new BufferedReader(
-                new InputStreamReader(new FileInputStream(file), StandardCharsets.UTF_8))) {
+                new InputStreamReader(new FileInputStream(src), StandardCharsets.UTF_8))) {
             String line;
             int lineCount = 0;
             while ((line = br.readLine()) != null && lineCount < 25000) {
@@ -971,61 +1770,116 @@ public final class WordEngine {
                 if (parts.length == 3 && "W".equals(parts[0])) {
                     String w = parts[1].toLowerCase(Locale.US);
                     if (!isValidWordToken(w, 2, 32)) continue;
-                    int cnt = parseBoundedInt(parts[2], 1, 50);
+                    int cnt = parseBoundedInt(parts[2], 1, USER_WORD_MAX_BOOST);
                     if (cnt <= 0) continue;
-                    synchronized (userBoost) {
-                        if (userBoost.size() < MAX_USER_WORDS) {
-                            Integer cur = userBoost.get(w);
-                            userBoost.put(w, cur == null ? cnt : Math.min(50, Math.max(cur, cnt)));
-                        }
+                    if (outBoost.size() < MAX_USER_WORDS) {
+                        Integer cur = outBoost.get(w);
+                        outBoost.put(w, cur == null ? cnt : Math.min(USER_WORD_MAX_BOOST, Math.max(cur, cnt)));
                     }
                 } else if (parts.length == 4 && "B".equals(parts[0])) {
                     String p = parts[1].toLowerCase(Locale.US);
                     String n = parts[2].toLowerCase(Locale.US);
                     if (!isValidWordToken(p, 1, 24)) continue;
                     if (!("a".equals(n) || "i".equals(n) || isValidWordToken(n, 2, 24))) continue;
-                    int cnt = parseBoundedInt(parts[3], 1, 30);
+                    int cnt = parseBoundedInt(parts[3], 1, USER_BIGRAM_MAX_BOOST);
                     if (cnt <= 0) continue;
-                    synchronized (userBigrams) {
-                        Map<String, Integer> inner = userBigrams.get(p);
-                        if (inner == null) {
-                            if (userBigrams.size() >= MAX_BIGRAM_KEYS) continue;
-                            inner = new HashMap<>();
-                            userBigrams.put(p, inner);
-                        }
-                        if (inner.size() < MAX_BIGRAMS_PER_KEY) {
-                            Integer cur = inner.get(n);
-                            inner.put(n, cur == null ? cnt : Math.min(30, Math.max(cur, cnt)));
-                        }
+                    Map<String, Integer> inner = outBigrams.get(p);
+                    if (inner == null) {
+                        if (outBigrams.size() >= MAX_BIGRAM_KEYS) continue;
+                        inner = new HashMap<>();
+                        outBigrams.put(p, inner);
+                    }
+                    if (inner.size() < MAX_BIGRAMS_PER_KEY) {
+                        Integer cur = inner.get(n);
+                        inner.put(n, cur == null ? cnt : Math.min(USER_BIGRAM_MAX_BOOST, Math.max(cur, cnt)));
                     }
                 }
             }
         } catch (Throwable ignored) {
-            // Corrupt or unreadable file: gracefully ignore and continue with clean in-memory state
+            // Corrupt or unreadable file: gracefully continue with clean in-memory state
         }
     }
 
-    private void scheduleSave() {
-        final File target = userDictFile;
-        if (target == null) return;
+    private void mergeDiskLearningLocked(Map<String, Integer> diskBoost,
+                                         Map<String, Map<String, Integer>> diskBigrams) {
+        for (Map.Entry<String, Integer> e : diskBoost.entrySet()) {
+            String w = e.getKey();
+            int diskCnt = e.getValue();
+            Integer memCnt = userBoost.get(w);
+            if (memCnt != null) {
+                userBoost.put(w, Math.min(USER_WORD_MAX_BOOST, Math.max(diskCnt, memCnt)));
+            } else if (userBoost.size() < MAX_USER_WORDS) {
+                userBoost.put(w, diskCnt);
+            }
+        }
+        for (Map.Entry<String, Map<String, Integer>> e : diskBigrams.entrySet()) {
+            String p = e.getKey();
+            Map<String, Integer> inner = userBigrams.get(p);
+            if (inner == null) {
+                if (userBigrams.size() >= MAX_BIGRAM_KEYS) continue;
+                inner = new HashMap<>();
+                userBigrams.put(p, inner);
+            }
+            for (Map.Entry<String, Integer> ne : e.getValue().entrySet()) {
+                String n = ne.getKey();
+                int diskCnt = ne.getValue();
+                Integer memCnt = inner.get(n);
+                if (memCnt != null) {
+                    inner.put(n, Math.min(USER_BIGRAM_MAX_BOOST, Math.max(diskCnt, memCnt)));
+                } else if (inner.size() < MAX_BIGRAMS_PER_KEY) {
+                    inner.put(n, diskCnt);
+                }
+            }
+        }
+    }
+
+    private void scheduleSave(boolean immediate) {
         synchronized (saveLock) {
+            if (userDictFile == null) {
+                dirtyBeforeDiskReady = true;
+                if (immediate) saveImmediate = true;
+                return;
+            }
             saveDirty = true;
+            if (immediate) saveImmediate = true;
+            lastDirtyAtMs = SystemClock.elapsedRealtime();
             if (savePending) return;
             savePending = true;
         }
+
         Thread t = new Thread(() -> {
-            try {
-                Thread.sleep(SAVE_DEBOUNCE_MS);
-            } catch (InterruptedException ignored) {}
             while (true) {
+                long waitMs;
+                File target;
                 synchronized (saveLock) {
                     if (!saveDirty) {
                         savePending = false;
                         return;
                     }
-                    saveDirty = false;
+                    if (saveImmediate) {
+                        waitMs = 0L;
+                    } else {
+                        long elapsed = SystemClock.elapsedRealtime() - lastDirtyAtMs;
+                        waitMs = SAVE_DEBOUNCE_MS - elapsed;
+                    }
+                    if (waitMs <= 0L) {
+                        saveDirty = false;
+                        saveImmediate = false;
+                        target = userDictFile;
+                    } else {
+                        target = null;
+                    }
                 }
-                writeUserLearningToDisk(target);
+                if (waitMs > 0L) {
+                    try {
+                        Thread.sleep(Math.min(waitMs, SAVE_DEBOUNCE_MS));
+                    } catch (InterruptedException ignored) {
+                    }
+                    continue;
+                }
+                if (target != null) {
+                    writeUserLearningToDisk(target);
+                }
             }
         }, "redline-dict-save");
         t.setDaemon(true);
@@ -1034,53 +1888,59 @@ public final class WordEngine {
 
     private void writeUserLearningToDisk(File target) {
         if (target == null) return;
-        Map<String, Integer> boostCopy;
-        synchronized (userBoost) {
-            boostCopy = new HashMap<>(userBoost);
-        }
-        Map<String, Map<String, Integer>> bigramCopy = new HashMap<>();
-        synchronized (userBigrams) {
-            for (Map.Entry<String, Map<String, Integer>> e : userBigrams.entrySet()) {
-                bigramCopy.put(e.getKey(), new HashMap<>(e.getValue()));
-            }
-        }
+        // Lock-free read of immutable copy-on-write snapshot
+        final UserLearningSnapshot snap = this.userSnap;
 
-        File tmp = new File(target.getParentFile(), target.getName() + ".tmp");
+        File parent = target.getParentFile();
+        File tmp = new File(parent, target.getName() + ".tmp");
+        File bak = new File(parent, target.getName() + ".bak");
         try {
-            File parent = target.getParentFile();
             if (parent != null && !parent.exists()) {
                 parent.mkdirs();
             }
-            try (BufferedWriter bw = new BufferedWriter(
-                    new OutputStreamWriter(new FileOutputStream(tmp), StandardCharsets.UTF_8))) {
-                for (Map.Entry<String, Integer> e : boostCopy.entrySet()) {
+            try (FileOutputStream fos = new FileOutputStream(tmp);
+                 BufferedWriter bw = new BufferedWriter(new OutputStreamWriter(fos, StandardCharsets.UTF_8))) {
+                for (Map.Entry<String, Integer> e : snap.boostMap.entrySet()) {
                     bw.write("W\t");
                     bw.write(e.getKey());
                     bw.write('\t');
                     bw.write(Integer.toString(e.getValue()));
                     bw.newLine();
                 }
-                for (Map.Entry<String, Map<String, Integer>> e : bigramCopy.entrySet()) {
+                for (Map.Entry<String, BigramEntry[]> e : snap.bigrams.entrySet()) {
                     String prev = e.getKey();
-                    for (Map.Entry<String, Integer> inner : e.getValue().entrySet()) {
+                    BigramEntry[] entries = e.getValue();
+                    for (int i = 0; i < entries.length; i++) {
                         bw.write("B\t");
                         bw.write(prev);
                         bw.write('\t');
-                        bw.write(inner.getKey());
+                        bw.write(entries[i].word);
                         bw.write('\t');
-                        bw.write(Integer.toString(inner.getValue()));
+                        bw.write(Integer.toString(entries[i].count));
                         bw.newLine();
                     }
                 }
                 bw.flush();
+                fos.getFD().sync();
             }
+
             if (!tmp.renameTo(target)) {
-                // Fallback if renameTo fails on some filesystems
-                target.delete();
-                tmp.renameTo(target);
+                // Safe backup-assisted atomic fallback if filesystem refuses overwrite rename
+                if (bak.exists()) {
+                    bak.delete();
+                }
+                boolean movedOld = !target.exists() || target.renameTo(bak);
+                if (movedOld && tmp.renameTo(target)) {
+                    if (bak.exists()) bak.delete();
+                } else if (movedOld && bak.exists() && !target.exists()) {
+                    bak.renameTo(target);
+                }
             }
         } catch (Throwable ignored) {
-            try { tmp.delete(); } catch (Throwable ignored2) {}
+            try {
+                if (tmp.exists()) tmp.delete();
+            } catch (Throwable ignored2) {
+            }
         }
     }
 
@@ -1106,7 +1966,7 @@ public final class WordEngine {
         }
     }
 
-    private void evictWeakestBigramKey() {
+    private String evictWeakestBigramKeyLocked() {
         String weakestKey = null;
         int weakestScore = Integer.MAX_VALUE;
         for (Map.Entry<String, Map<String, Integer>> e : userBigrams.entrySet()) {
@@ -1120,6 +1980,78 @@ public final class WordEngine {
         if (weakestKey != null) {
             userBigrams.remove(weakestKey);
         }
+        return weakestKey;
+    }
+
+    // ===================== IMMUTABLE SNAPSHOT & SCRATCH STRUCTURES =====================
+
+    private static final class GeoLut {
+        final float[] dist = new float[26 * 26];
+        final float[] subCost = new float[26 * 26];
+
+        static GeoLut fromNormalized(float[] nx, float[] ny) {
+            GeoLut lut = new GeoLut();
+            for (int a = 0; a < 26; a++) {
+                int row = a * 26;
+                float ax = nx[a];
+                float ay = ny[a];
+                for (int b = 0; b < 26; b++) {
+                    if (a == b) {
+                        lut.dist[row + b] = 0f;
+                        lut.subCost[row + b] = 0f;
+                    } else {
+                        float dx = ax - nx[b];
+                        float dy = ay - ny[b];
+                        float d = (float) Math.sqrt(dx * dx + dy * dy);
+                        lut.dist[row + b] = d;
+                        lut.subCost[row + b] = (d <= 1.25f) ? 0.58f : (d <= 1.75f ? 0.85f : 1.15f);
+                    }
+                }
+            }
+            return lut;
+        }
+
+        float dist(char a, char b) {
+            if (a < 'a' || a > 'z' || b < 'a' || b > 'z') return 3f;
+            return dist[(a - 'a') * 26 + (b - 'a')];
+        }
+    }
+
+    private static final class DpScratch {
+        final float[] prev2 = new float[MAX_WORD_LEN + 2];
+        final float[] prev1 = new float[MAX_WORD_LEN + 2];
+        final float[] curr = new float[MAX_WORD_LEN + 2];
+        float lastBestEd = Float.MAX_VALUE;
+    }
+
+    private static final class BigramEntry {
+        final String word;
+        final int count;
+
+        BigramEntry(String word, int count) {
+            this.word = word;
+            this.count = count;
+        }
+    }
+
+    private static final class UserLearningSnapshot {
+        static final UserLearningSnapshot EMPTY = new UserLearningSnapshot(
+                Collections.emptyMap(), new String[0], new int[0], Collections.emptyMap());
+
+        final Map<String, Integer> boostMap;
+        final String[] sortedWords;
+        final int[] sortedWordBoosts;
+        final Map<String, BigramEntry[]> bigrams;
+
+        UserLearningSnapshot(Map<String, Integer> boostMap,
+                             String[] sortedWords,
+                             int[] sortedWordBoosts,
+                             Map<String, BigramEntry[]> bigrams) {
+            this.boostMap = boostMap;
+            this.sortedWords = sortedWords;
+            this.sortedWordBoosts = sortedWordBoosts;
+            this.bigrams = bigrams;
+        }
     }
 
     private static final class DictSnapshot {
@@ -1129,32 +2061,106 @@ public final class WordEngine {
         final List<String> words;
         final Set<String> wordSet;
         final Map<String, Integer> wordRank;
-        @SuppressWarnings("unchecked")
-        final List<String>[] byLength = new List[MAX_WORD_LEN + 1];
+
+        // Parallel rank-ordered length buckets + 26-bit letter bitmasks for zero-HashMap DP
+        final String[][] byLengthWords = new String[MAX_WORD_LEN + 1][];
+        final int[][] byLengthRanks = new int[MAX_WORD_LEN + 1][];
+        final int[][] byLengthMasks = new int[MAX_WORD_LEN + 1][];
+
+        // Lexicographically sorted prefix index + 2-char radix ranges
+        final String[] sortedWords;
+        final int[] sortedRanks;
+        final int[] radixStart = new int[RADIX_DIM * RADIX_DIM];
+        final int[] radixEnd = new int[RADIX_DIM * RADIX_DIM];
+
+        // Precomputed O(1) top-frequency completions per 1-char prefix ('a'..'z')
+        final String[][] top1Words = new String[26][];
+        final int[][] top1Ranks = new int[26][];
 
         DictSnapshot(List<String> words, Set<String> wordSet, Map<String, Integer> wordRank) {
             this.words = Collections.unmodifiableList(words);
             this.wordSet = Collections.unmodifiableSet(wordSet);
             this.wordRank = Collections.unmodifiableMap(wordRank);
-            for (int i = 0; i < words.size(); i++) {
+
+            int n = words.size();
+            int[] lenCounts = new int[MAX_WORD_LEN + 1];
+            int[] top1Counts = new int[26];
+            for (int i = 0; i < n; i++) {
                 String w = words.get(i);
                 int len = w.length();
                 if (len >= 1 && len <= MAX_WORD_LEN) {
-                    if (byLength[len] == null) {
-                        byLength[len] = new ArrayList<>(256);
+                    lenCounts[len]++;
+                }
+                if (len >= 2) {
+                    char c0 = w.charAt(0);
+                    if (c0 >= 'a' && c0 <= 'z' && top1Counts[c0 - 'a'] < TOP_1CHAR_LIMIT) {
+                        top1Counts[c0 - 'a']++;
                     }
-                    byLength[len].add(w);
                 }
             }
-        }
-    }
 
-    private static final class Scored {
-        final String word;
-        final int score;
-        Scored(String word, int score) {
-            this.word = word;
-            this.score = score;
+            for (int len = 1; len <= MAX_WORD_LEN; len++) {
+                if (lenCounts[len] > 0) {
+                    byLengthWords[len] = new String[lenCounts[len]];
+                    byLengthRanks[len] = new int[lenCounts[len]];
+                    byLengthMasks[len] = new int[lenCounts[len]];
+                }
+            }
+            for (int c = 0; c < 26; c++) {
+                top1Words[c] = new String[top1Counts[c]];
+                top1Ranks[c] = new int[top1Counts[c]];
+            }
+
+            int[] lenPos = new int[MAX_WORD_LEN + 1];
+            int[] top1Pos = new int[26];
+            for (int i = 0; i < n; i++) {
+                String w = words.get(i);
+                int len = w.length();
+                if (len >= 1 && len <= MAX_WORD_LEN) {
+                    int p = lenPos[len]++;
+                    byLengthWords[len][p] = w;
+                    byLengthRanks[len][p] = i;
+                    byLengthMasks[len][p] = letterBitmask(w);
+                }
+                if (len >= 2) {
+                    char c0 = w.charAt(0);
+                    if (c0 >= 'a' && c0 <= 'z') {
+                        int idx = c0 - 'a';
+                        int tp = top1Pos[idx];
+                        if (tp < top1Words[idx].length) {
+                            top1Words[idx][tp] = w;
+                            top1Ranks[idx][tp] = i;
+                            top1Pos[idx] = tp + 1;
+                        }
+                    }
+                }
+            }
+
+            // Build lexicographically sorted word array + parallel ranks + 2-char radix index
+            String[] sorted = words.toArray(new String[0]);
+            Arrays.sort(sorted);
+            int[] sRanks = new int[n];
+            Arrays.fill(radixStart, -1);
+            for (int i = 0; i < n; i++) {
+                String w = sorted[i];
+                Integer r = wordRank.get(w);
+                sRanks[i] = r != null ? r : i;
+                if (w.length() >= 2) {
+                    int rIdx = radixIndex(w.charAt(0)) * RADIX_DIM + radixIndex(w.charAt(1));
+                    if (radixStart[rIdx] == -1) {
+                        radixStart[rIdx] = i;
+                    }
+                    radixEnd[rIdx] = i + 1;
+                }
+            }
+            for (int i = 0; i < radixStart.length; i++) {
+                if (radixStart[i] == -1) {
+                    radixStart[i] = 0;
+                    radixEnd[i] = 0;
+                }
+            }
+            this.sortedWords = sorted;
+            this.sortedRanks = sRanks;
         }
     }
 }

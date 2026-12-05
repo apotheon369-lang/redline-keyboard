@@ -1,11 +1,15 @@
 package dev.redline.keyboard;
 
 import android.app.Dialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.res.Configuration;
 import android.inputmethodservice.InputMethodService;
 import android.os.Build;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -14,35 +18,61 @@ import android.os.Vibrator;
 import android.os.VibratorManager;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.Size;
+import android.view.Gravity;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InlineSuggestion;
+import android.view.inputmethod.InlineSuggestionsRequest;
+import android.view.inputmethod.InlineSuggestionsResponse;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.SurroundingText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.inline.InlineContentView;
+import android.widget.inline.InlinePresentationSpec;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Redline Keyboard Android InputMethodService.
- * Integrates SHARK2+DP swipe decoding, AI autocorrect with cursor-verified 1-tap undo,
- * next-word assumption bigrams, instant AI voice dictation with foreground fallback,
- * live preference reloading, custom fonts, GPU neon rendering, Termux hardware Ctrl/Alt keys,
- * clipboard & snippets.
+ * Redline Keyboard v4.0.0 APEX Android InputMethodService.
+ *
+ * - Single-IPC API 31+ SurroundingText pipeline & monotonic selection-echo deduplicator
+ * - Zero-leak unified privacy/incognito architecture across learning, bigrams, clipboard & voice
+ * - Off-thread sequence-guarded SHARK2+DP swipe decoding with live geometry forwarding
+ * - Android 11-15 native Inline Autofill Suggestions strip
+ * - Adaptive WCAG luminance navigation bar theming & API 28+ smart IME switching
+ * - Pre-cached Vibrator capabilities & VibrationEffects (zero per-tap IPC/alloc)
  */
 public final class RedlineImeService extends InputMethodService
         implements RedlineKeyboardView.Listener, VoiceController.Callback {
 
-    private static final String PREFS_NAME = "redline_keyboard_prefs";
     private static final long EXTERNAL_VOICE_TTL_MS = 15_000L;
     private static final long UNDO_ECHO_WINDOW_MS = 160L;
+    private static final long SELF_EDIT_ECHO_WINDOW_MS = 180L;
+    private static final long WINDOW_SHOWN_DEDUPE_MS = 120L;
+    private static final int SURROUNDING_BEFORE_CHARS = 48;
+    private static final int SURROUNDING_AFTER_CHARS = 8;
+    private static final int MAX_INLINE_SUGGESTIONS = 6;
 
     private static final Set<String> TERMINAL_PACKAGES = new HashSet<>();
     static {
@@ -56,36 +86,131 @@ public final class RedlineImeService extends InputMethodService
         TERMINAL_PACKAGES.add("com.foxdebug.acode");
         TERMINAL_PACKAGES.add("com.termoneplus");
         TERMINAL_PACKAGES.add("tech.ula");
+        TERMINAL_PACKAGES.add("io.neoterm");
     }
 
-    // Shared bridge for foreground VoiceCaptureActivity fallback delivery
+    // Shared bridge for foreground VoiceCaptureActivity fallback delivery (field-bound to prevent cross-app leaks)
     private static volatile RedlineImeService activeInstance = null;
     private static volatile String pendingExternalVoiceText = null;
     private static volatile long pendingExternalVoiceMs = 0L;
+    private static volatile String pendingExternalVoicePkg = null;
+    private static volatile int pendingExternalVoiceFieldId = 0;
+    private static volatile String externalVoiceOriginPkg = null;
+    private static volatile int externalVoiceOriginFieldId = 0;
+
+    // Optional context-aware 7-arg SwipeDecoder.decode overload cache (gracefully falls back to 5-arg)
+    private static volatile boolean swipeContextMethodChecked = false;
+    private static volatile Method swipeContextDecodeMethod = null;
 
     public static void deliverExternalVoiceText(String text) {
+        deliverExternalVoiceText(text, externalVoiceOriginPkg, externalVoiceOriginFieldId);
+    }
+
+    public static void deliverExternalVoiceText(String text, String originPkg, int originFieldId) {
         if (text == null || text.isEmpty()) return;
+        String resolvedPkg = (originPkg != null && !originPkg.isEmpty())
+                ? originPkg
+                : externalVoiceOriginPkg;
+        int resolvedFieldId = (originPkg != null && !originPkg.isEmpty())
+                ? originFieldId
+                : externalVoiceOriginFieldId;
+        if (resolvedPkg == null || resolvedPkg.isEmpty()) {
+            // Fail closed: never queue unattributed external voice text across process death
+            clearPendingExternalVoice();
+            return;
+        }
         pendingExternalVoiceText = text;
         pendingExternalVoiceMs = SystemClock.uptimeMillis();
+        pendingExternalVoicePkg = resolvedPkg;
+        pendingExternalVoiceFieldId = resolvedFieldId;
         RedlineImeService inst = activeInstance;
-        if (inst != null) {
+        if (inst != null && !inst.destroyed) {
             inst.mainHandler.post(inst::tryFlushPendingVoiceText);
         }
     }
 
+    private static void clearPendingExternalVoice() {
+        pendingExternalVoiceText = null;
+        pendingExternalVoiceMs = 0L;
+        pendingExternalVoicePkg = null;
+        pendingExternalVoiceFieldId = 0;
+    }
+
+    private static final class TextSnapshot {
+        final CharSequence before;
+        final CharSequence selected;
+        final int offset;
+
+        TextSnapshot(CharSequence before, CharSequence selected, int offset) {
+            this.before = before;
+            this.selected = selected;
+            this.offset = offset;
+        }
+    }
+
+    private static final class AutoCorrectResult {
+        final int deltaChars;
+        final CharSequence beforeAfterFix;
+
+        AutoCorrectResult(int deltaChars, CharSequence beforeAfterFix) {
+            this.deltaChars = deltaChars;
+            this.beforeAfterFix = beforeAfterFix;
+        }
+    }
+
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private SharedPreferences rawSharedPrefs;
+    private volatile boolean destroyed = false;
+
     private final SharedPreferences.OnSharedPreferenceChangeListener prefChangeListener =
-            (sp, key) -> mainHandler.post(() -> handleLivePrefChange(key));
+            (sp, key) -> {
+                if (destroyed) return;
+                mainHandler.post(() -> {
+                    if (!destroyed) handleLivePrefChange(key);
+                });
+            };
 
     private RedlinePrefs prefs;
     private WordEngine wordEngine;
     private SwipeDecoder swipeDecoder;
     private VoiceController voiceController;
     private ClipboardStore clipboardStore;
-    private RedlineKeyboardView keyboardView;
-    private Vibrator vibrator;
+    private RedlineSoundEngine soundEngine;
 
+    // Input view hierarchy (keyboardView + Android 11+ Inline Autofill strip)
+    private HorizontalScrollView inlineBarScroll;
+    private LinearLayout inlineBarContainer;
+    private RedlineKeyboardView keyboardView;
+    private long inlineResponseSeq = 0L;
+
+    // Dedicated single-thread off-UI swipe decoder & sequence/session guards
+    private ExecutorService swipeExecutor;
+    private final AtomicLong swipeGeneration = new AtomicLong(0L);
+    private int inputSessionId = 0;
+
+    // Pre-cached Vibrator capabilities & VibrationEffects (zero per-tap IPC/alloc)
+    private Vibrator vibrator;
+    private boolean vibratorPresent = false;
+    private boolean vibratorHasAmplitude = false;
+    private int cachedHapticMs = 12;
+    private VibrationEffect cachedLightEffect = null;
+    private VibrationEffect cachedStrongEffect = null;
+
+    // Hot cached preference flags (selectively refreshed in handleLivePrefChange)
+    private boolean cachedIncognitoAlways = false;
+    private boolean cachedAutoCorrectEnabled = true;
+    private boolean cachedNextWordEnabled = true;
+    private boolean cachedAutoCapsEnabled = true;
+    private boolean cachedSuggestionsEnabled = true;
+    private boolean cachedDoubleSpaceDotEnabled = true;
+    private boolean cachedDevBarDefault = false;
+    private boolean cachedAutoDevTermux = true;
+    private int cachedVolDownAction = 1;
+    private int cachedVolUpAction = 0;
+    private boolean cachedVolRepeat = true;
+    private boolean cachedVolInGame = true;
+    private boolean prefsDirty = true;
+
+    // Modifiers & shift state
     private int shiftState = RedlineKeyboardView.SHIFT_OFF;
     private boolean shiftFromAutoCaps = false;
     private boolean ctrlActive = false;
@@ -93,12 +218,14 @@ public final class RedlineImeService extends InputMethodService
 
     // Current EditorInfo context
     private boolean isPasswordField = false;
-    private boolean isIncognitoField = false;   // IME_FLAG_NO_PERSONALIZED_LEARNING (incognito tabs, private apps)
+    private boolean isIncognitoField = false;   // IME_FLAG_NO_PERSONALIZED_LEARNING
     private boolean isTerminalField = false;
     private boolean isTerminalPackage = false;
     private boolean isUrlOrEmail = false;
+    private int alphaVariant = KeyboardLayouts.ALPHA_STANDARD;
     private boolean isNoSuggestionsField = false;
     private boolean isMultiLine = false;
+    private boolean isCapCharactersField = false;
     private int currentInputType = InputType.TYPE_NULL;
     private String currentPackageName = "";
     private int currentFieldId = 0;
@@ -106,15 +233,26 @@ public final class RedlineImeService extends InputMethodService
     private String currentActionLabel = "↵";
     private KeyboardLayouts.Layer currentInitialLayer = KeyboardLayouts.Layer.ALPHA;
 
+    // Deduplication state for onStartInput / onStartInputView / onWindowShown
+    private EditorInfo lastParsedEditorInfo = null;
+    private long lastStartInputViewMs = 0L;
+
     // Previous field identity for safe layer preservation on restartInput
     private String lastStartedPkg = "";
     private int lastStartedFieldId = -1;
     private int lastStartedInputType = -1;
 
-    // Selection tracking
+    // Selection tracking & monotonic self-edit echo deduplicator
     private int currentSelStart = -1;
     private int currentSelEnd = -1;
     private long lastSpaceMs = 0L;
+    private long editToken = 0L;
+    private long lastHandledEditToken = 0L;
+    private long lastSelfEditMs = 0L;
+    private int pendingSelfEditCount = 0;
+    private int predictedCursor = -1;
+    private int selfEditRangeLo = -1;
+    private int selfEditRangeHi = -1;
 
     // Swipe undo / swap state (cursor- & text-verified)
     private int lastSwipedTotalChars = 0;
@@ -125,10 +263,11 @@ public final class RedlineImeService extends InputMethodService
     // Auto-space absorption state (for swipe, suggestion pick, and voice final)
     private boolean lastAutoTrailingSpace = false;
 
-    // AI Autocorrect undo & bigram state (cursor- & text-verified)
+    // AI Autocorrect & shortcut undo + bigram state (cursor- & text-verified)
     private String lastAutoFixOriginal = null;
     private int lastAutoFixCommittedLen = 0;
     private String lastAutoFixCommittedText = null;
+    private boolean lastAutoFixWasShortcut = false;
     private long undoCommitUptimeMs = 0L;
     private String lastCommittedWord = "";
 
@@ -140,22 +279,66 @@ public final class RedlineImeService extends InputMethodService
     private boolean voiceComposingActive = false;
     private boolean voiceComposingNeedSpace = false;
 
+    // Text shortcuts (";key text" snippets). Cached; rebuilt when snippets change.
+    private Map<String, String> shortcutCache = null;
+
     @Override
     public void onCreate() {
         super.onCreate();
+        destroyed = false;
         activeInstance = this;
         prefs = new RedlinePrefs(this);
-        rawSharedPrefs = getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        rawSharedPrefs.registerOnSharedPreferenceChangeListener(prefChangeListener);
+        prefs.registerListener(prefChangeListener);
+
+        swipeExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "redline-swipe-decode");
+            t.setDaemon(true);
+            return t;
+        });
 
         wordEngine = new WordEngine();
         swipeDecoder = new SwipeDecoder();
-        wordEngine.loadAsync(this, words -> swipeDecoder.setDictionary(words));
+        wordEngine.loadAsync(this, words -> {
+            if (!destroyed && swipeDecoder != null) {
+                swipeDecoder.setDictionary(words);
+            }
+        });
         voiceController = new VoiceController(this, prefs, this);
         clipboardStore = new ClipboardStore(this, prefs);
-        clipboardStore.start();
 
+        soundEngine = new RedlineSoundEngine(this);
         vibrator = resolveVibrator();
+        initVibratorCapabilities();
+        refreshAllCachedPrefs();
+        syncSoundPrefs();
+        syncPrivacyState();
+        clipboardStore.start();
+    }
+
+    private boolean isPrivateSession() {
+        return isIncognitoField || cachedIncognitoAlways || isPasswordField;
+    }
+
+    private void syncPrivacyState() {
+        boolean priv = isPrivateSession();
+        if (wordEngine != null) {
+            wordEngine.setLearningPaused(priv);
+        }
+        if (clipboardStore != null) {
+            clipboardStore.setCapturePaused(priv);
+        }
+        if (priv) {
+            lastCommittedWord = "";
+        }
+        if (keyboardView != null) {
+            keyboardView.setIncognito(isIncognitoField || cachedIncognitoAlways);
+        }
+    }
+
+    private void syncSoundPrefs() {
+        if (soundEngine == null || prefs == null) return;
+        soundEngine.setProfile(prefs.getSoundProfile());
+        soundEngine.setVolume(prefs.getSoundVolume() / 100f);
     }
 
     private Vibrator resolveVibrator() {
@@ -167,53 +350,238 @@ public final class RedlineImeService extends InputMethodService
                     if (v != null) return v;
                 }
             }
-            return (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+            return getLegacyVibrator();
         } catch (Throwable ignored) {
             return null;
         }
     }
 
+    @SuppressWarnings("deprecation")
+    private Vibrator getLegacyVibrator() {
+        return (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
+    }
+
+    private void initVibratorCapabilities() {
+        vibratorPresent = false;
+        vibratorHasAmplitude = false;
+        if (vibrator == null) return;
+        try {
+            vibratorPresent = vibrator.hasVibrator();
+            if (vibratorPresent && Build.VERSION.SDK_INT >= 26) {
+                vibratorHasAmplitude = vibrator.hasAmplitudeControl();
+            }
+        } catch (Throwable ignored) {
+            vibratorPresent = false;
+            vibratorHasAmplitude = false;
+        }
+    }
+
+    private void refreshHapticCache() {
+        cachedHapticMs = prefs != null ? prefs.getHapticMs() : 0;
+        if (vibratorPresent && cachedHapticMs > 0 && Build.VERSION.SDK_INT >= 26) {
+            try {
+                int lightDur = Math.max(4, (int) (cachedHapticMs * 0.7f));
+                int lightAmp = vibratorHasAmplitude ? 95 : VibrationEffect.DEFAULT_AMPLITUDE;
+                int strongAmp = vibratorHasAmplitude ? 175 : VibrationEffect.DEFAULT_AMPLITUDE;
+                cachedLightEffect = VibrationEffect.createOneShot(lightDur, lightAmp);
+                cachedStrongEffect = VibrationEffect.createOneShot(cachedHapticMs, strongAmp);
+            } catch (Throwable ignored) {
+                cachedLightEffect = null;
+                cachedStrongEffect = null;
+            }
+        } else {
+            cachedLightEffect = null;
+            cachedStrongEffect = null;
+        }
+    }
+
+    private void refreshAllCachedPrefs() {
+        if (prefs == null) return;
+        cachedIncognitoAlways = prefs.isIncognitoAlways();
+        cachedAutoCorrectEnabled = prefs.isAutoCorrectEnabled();
+        cachedNextWordEnabled = prefs.isNextWordEnabled();
+        cachedAutoCapsEnabled = prefs.isAutoCapsEnabled();
+        cachedSuggestionsEnabled = prefs.isSuggestionsEnabled();
+        cachedDoubleSpaceDotEnabled = prefs.isDoubleSpaceDotEnabled();
+        cachedDevBarDefault = prefs.isDevBarDefault();
+        cachedAutoDevTermux = prefs.isAutoDevTermux();
+        cachedVolDownAction = prefs.getVolDownAction();
+        cachedVolUpAction = prefs.getVolUpAction();
+        cachedVolRepeat = prefs.isVolRepeat();
+        cachedVolInGame = prefs.isVolInGame();
+        refreshHapticCache();
+    }
+
     @Override
     public void onDestroy() {
+        destroyed = true;
+        swipeGeneration.incrementAndGet();
         mainHandler.removeCallbacksAndMessages(null);
-        if (rawSharedPrefs != null) {
+        if (prefs != null) {
             try {
-                rawSharedPrefs.unregisterOnSharedPreferenceChangeListener(prefChangeListener);
+                prefs.unregisterListener(prefChangeListener);
             } catch (Throwable ignored) {}
         }
+        if (swipeExecutor != null) {
+            try {
+                swipeExecutor.shutdownNow();
+            } catch (Throwable ignored) {}
+            swipeExecutor = null;
+        }
+        clearInlineSuggestions();
+        if (keyboardView != null) {
+            keyboardView.setListener(null);
+            keyboardView.setSoundEngine(null);
+            keyboardView = null;
+        }
+        inlineBarScroll = null;
+        inlineBarContainer = null;
         if (activeInstance == this) activeInstance = null;
         if (voiceController != null) voiceController.release();
         if (clipboardStore != null) clipboardStore.stop();
+        if (soundEngine != null) soundEngine.release();
         super.onDestroy();
     }
 
-    private void handleLivePrefChange(String key) {
-        if (keyboardView == null || prefs == null) return;
-        if (RedlinePrefs.KEY_PINNED_CLIPS.equals(key)) return;
-        if (RedlinePrefs.KEY_SNIPPETS.equals(key)) {
-            shortcutCache = null;
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        swipeGeneration.incrementAndGet();
+        clearUndoAndSwipeState();
+        resetSelfEditTracker();
+        volumeKeyConsumed[0] = false;
+        volumeKeyConsumed[1] = false;
+        if (keyboardView != null) {
+            keyboardView.requestLayout();
             keyboardView.invalidate();
+        }
+        syncNavBarColor();
+        applyInlineBarTheme();
+    }
+
+    private void handleLivePrefChange(String key) {
+        if (destroyed || prefs == null) return;
+
+        if (key == null) {
+            refreshAllCachedPrefs();
+            syncSoundPrefs();
+            syncPrivacyState();
+            shortcutCache = null;
+            if (keyboardView != null) {
+                keyboardView.applyPrefs(prefs);
+                prefsDirty = false;
+                syncNavBarColor();
+                applyInlineBarTheme();
+                updateAutoCaps(false);
+                refreshSuggestions();
+            } else {
+                prefsDirty = true;
+            }
             return;
         }
+
+        // Handle KEY_INCOGNITO BEFORE keyboardView == null check so privacy state ALWAYS updates immediately
         if (RedlinePrefs.KEY_INCOGNITO.equals(key)) {
-            boolean always = prefs.isIncognitoAlways();
-            if (wordEngine != null) wordEngine.setLearningPaused(always || isIncognitoField || isPasswordField);
-            if (clipboardStore != null) clipboardStore.setCapturePaused(always || isIncognitoField);
-            keyboardView.setIncognito(always || isIncognitoField);
+            cachedIncognitoAlways = prefs.isIncognitoAlways();
+            syncPrivacyState();
+            if (keyboardView != null) {
+                refreshSuggestions();
+            }
+            return;
+        }
+
+        if (RedlinePrefs.KEY_SOUND_PROFILE.equals(key) || RedlinePrefs.KEY_SOUND_VOLUME.equals(key)) {
+            syncSoundPrefs();
+            return;
+        }
+        if (RedlinePrefs.KEY_HAPTIC_MS.equals(key)) {
+            refreshHapticCache();
+            return;
+        }
+        if (RedlinePrefs.KEY_VOL_DOWN_ACTION.equals(key)
+                || RedlinePrefs.KEY_VOL_UP_ACTION.equals(key)
+                || RedlinePrefs.KEY_VOL_REPEAT.equals(key)
+                || RedlinePrefs.KEY_VOL_IN_GAME.equals(key)) {
+            cachedVolDownAction = prefs.getVolDownAction();
+            cachedVolUpAction = prefs.getVolUpAction();
+            cachedVolRepeat = prefs.isVolRepeat();
+            cachedVolInGame = prefs.isVolInGame();
+            return;
+        }
+        if (RedlinePrefs.KEY_PINNED_CLIPS.equals(key)
+                || RedlinePrefs.KEY_MIC_PERM_ASKED.equals(key)
+                || RedlinePrefs.KEY_VOICE_OFFLINE.equals(key)
+                || RedlinePrefs.KEY_VOICE_SMART_PUNCT.equals(key)
+                || RedlinePrefs.KEY_VOICE_FG_MODE.equals(key)) {
+            return;
+        }
+        if (RedlinePrefs.KEY_DOUBLE_SPACE_DOT.equals(key)) {
+            cachedDoubleSpaceDotEnabled = prefs.isDoubleSpaceDotEnabled();
+            return;
+        }
+        if (RedlinePrefs.KEY_AUTO_CORRECT.equals(key)) {
+            cachedAutoCorrectEnabled = prefs.isAutoCorrectEnabled();
+            if (keyboardView != null) refreshSuggestions();
+            return;
+        }
+        if (RedlinePrefs.KEY_NEXT_WORD.equals(key)) {
+            cachedNextWordEnabled = prefs.isNextWordEnabled();
+            if (keyboardView != null) refreshSuggestions();
+            return;
+        }
+        if (RedlinePrefs.KEY_AUTO_CAPS.equals(key)) {
+            cachedAutoCapsEnabled = prefs.isAutoCapsEnabled();
+            if (keyboardView != null) updateAutoCaps(false);
+            return;
+        }
+        if (RedlinePrefs.KEY_SNIPPETS.equals(key)) {
+            shortcutCache = null;
+            if (keyboardView != null) keyboardView.invalidate();
+            return;
+        }
+        if (RedlinePrefs.KEY_DEV_BAR_DEFAULT.equals(key) || RedlinePrefs.KEY_AUTO_DEV_TERMUX.equals(key)) {
+            cachedDevBarDefault = prefs.isDevBarDefault();
+            cachedAutoDevTermux = prefs.isAutoDevTermux();
+            if (keyboardView != null) {
+                keyboardView.setEditorContext(
+                        isPasswordField,
+                        isUrlOrEmail,
+                        currentActionLabel,
+                        shouldShowDevBar(),
+                        keyboardView.getLayer());
+            }
+            return;
+        }
+        if (RedlinePrefs.KEY_SUGGESTIONS.equals(key)) {
+            cachedSuggestionsEnabled = prefs.isSuggestionsEnabled();
+            if (keyboardView == null) {
+                prefsDirty = true;
+                return;
+            }
+            keyboardView.applyPrefs(prefs);
+            prefsDirty = false;
+            refreshSuggestions();
+            return;
+        }
+        if (RedlinePrefs.KEY_THEME.equals(key)) {
+            if (keyboardView == null) {
+                prefsDirty = true;
+                return;
+            }
+            keyboardView.applyPrefs(prefs);
+            prefsDirty = false;
+            syncNavBarColor();
+            applyInlineBarTheme();
+            return;
+        }
+
+        // Visual / skin / font / layout / toolbar / arcade preference changed
+        if (keyboardView == null) {
+            prefsDirty = true;
             return;
         }
         keyboardView.applyPrefs(prefs);
-        syncNavBarColor();
-        if (RedlinePrefs.KEY_DEV_BAR_DEFAULT.equals(key) || RedlinePrefs.KEY_AUTO_DEV_TERMUX.equals(key)) {
-            keyboardView.setEditorContext(
-                    isPasswordField,
-                    isUrlOrEmail,
-                    currentActionLabel,
-                    shouldShowDevBar(),
-                    keyboardView.getLayer());
-        }
-        updateAutoCaps(false);
-        refreshSuggestions();
+        prefsDirty = false;
     }
 
     @Override
@@ -223,24 +591,180 @@ public final class RedlineImeService extends InputMethodService
 
     @Override
     public View onCreateInputView() {
+        // Cleanly detach any prior RedlineKeyboardView instance if Android recreates the input view
+        if (keyboardView != null) {
+            keyboardView.setListener(null);
+            keyboardView.setSoundEngine(null);
+            keyboardView = null;
+        }
+        clearInlineSuggestions();
+
         keyboardView = new RedlineKeyboardView(this);
         keyboardView.setListener(this);
-        keyboardView.applyPrefs(prefs);
+        keyboardView.setSoundEngine(soundEngine);
+        if (prefs != null) {
+            keyboardView.applyPrefs(prefs);
+            prefsDirty = false;
+        }
+        keyboardView.setIncognito(isIncognitoField || cachedIncognitoAlways);
+
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setLayoutParams(new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        inlineBarScroll = new HorizontalScrollView(this);
+        inlineBarScroll.setHorizontalScrollBarEnabled(false);
+        inlineBarScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        inlineBarScroll.setVisibility(View.GONE);
+        int vPad = dpPx(4);
+        int hPad = dpPx(6);
+        inlineBarScroll.setPadding(hPad, vPad, hPad, vPad);
+
+        inlineBarContainer = new LinearLayout(this);
+        inlineBarContainer.setOrientation(LinearLayout.HORIZONTAL);
+        inlineBarContainer.setGravity(Gravity.CENTER_VERTICAL);
+        inlineBarScroll.addView(inlineBarContainer, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        applyInlineBarTheme();
+
+        root.addView(inlineBarScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        root.addView(keyboardView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
         syncNavBarColor();
-        return keyboardView;
+        return root;
     }
+
+    // ===================== ANDROID 11+ INLINE AUTOFILL SUGGESTIONS =====================
+
+    @Override
+    public InlineSuggestionsRequest onCreateInlineSuggestionsRequest(Bundle uiExtras) {
+        if (Build.VERSION.SDK_INT < 30 || destroyed) {
+            return null;
+        }
+        try {
+            int minW = dpPx(72);
+            int maxW = dpPx(240);
+            int chipH = dpPx(38);
+            InlinePresentationSpec spec = new InlinePresentationSpec.Builder(
+                    new Size(minW, chipH),
+                    new Size(maxW, chipH))
+                    .setStyle(Bundle.EMPTY)
+                    .build();
+            return new InlineSuggestionsRequest.Builder(Collections.singletonList(spec))
+                    .setMaxSuggestionCount(MAX_INLINE_SUGGESTIONS)
+                    .build();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    @Override
+    public boolean onInlineSuggestionsResponse(InlineSuggestionsResponse response) {
+        if (Build.VERSION.SDK_INT < 30 || destroyed) {
+            return false;
+        }
+        try {
+            if (inlineBarContainer == null || inlineBarScroll == null) {
+                return false;
+            }
+            final long seq = ++inlineResponseSeq;
+            inlineBarContainer.removeAllViews();
+
+            List<InlineSuggestion> suggestions = response != null ? response.getInlineSuggestions() : null;
+            if (suggestions == null || suggestions.isEmpty()) {
+                inlineBarScroll.setVisibility(View.GONE);
+                return true;
+            }
+
+            final int chipH = dpPx(38);
+            final int chipGap = dpPx(6);
+            final Size chipSize = new Size(ViewGroup.LayoutParams.WRAP_CONTENT, chipH);
+            int count = Math.min(suggestions.size(), MAX_INLINE_SUGGESTIONS);
+
+            for (int i = 0; i < count; i++) {
+                InlineSuggestion suggestion = suggestions.get(i);
+                if (suggestion == null) continue;
+                try {
+                    suggestion.inflate(this, chipSize, mainHandler::post, contentView -> {
+                        if (destroyed || seq != inlineResponseSeq
+                                || contentView == null
+                                || inlineBarContainer == null
+                                || inlineBarScroll == null) {
+                            return;
+                        }
+                        attachInlineChip(contentView, chipGap);
+                    });
+                } catch (Throwable ignored) {}
+            }
+            return true;
+        } catch (Throwable ignored) {
+            clearInlineSuggestions();
+            return false;
+        }
+    }
+
+    private void attachInlineChip(InlineContentView contentView, int chipGapPx) {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            contentView.setZOrderedOnTop(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = chipGapPx;
+            inlineBarContainer.addView(contentView, lp);
+            if (inlineBarScroll.getVisibility() != View.VISIBLE) {
+                inlineBarScroll.setVisibility(View.VISIBLE);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private void clearInlineSuggestions() {
+        inlineResponseSeq++;
+        if (inlineBarContainer != null) {
+            inlineBarContainer.removeAllViews();
+        }
+        if (inlineBarScroll != null) {
+            inlineBarScroll.setVisibility(View.GONE);
+        }
+    }
+
+    private void applyInlineBarTheme() {
+        if (inlineBarScroll == null || prefs == null) return;
+        RedlineTheme theme = prefs.getResolvedTheme(this);
+        inlineBarScroll.setBackgroundColor(theme.toolbarBg);
+    }
+
+    private int dpPx(int dpVal) {
+        float density = getResources().getDisplayMetrics().density;
+        return Math.max(1, Math.round(dpVal * density));
+    }
+
+    // ===================== LIFECYCLE =====================
 
     @Override
     public void onStartInput(EditorInfo attribute, boolean restarting) {
         super.onStartInput(attribute, restarting);
+        inputSessionId++;
+        swipeGeneration.incrementAndGet();
         parseEditorInfo(attribute);
+        lastParsedEditorInfo = attribute;
         currentSelStart = attribute != null ? attribute.initialSelStart : -1;
         currentSelEnd = attribute != null ? attribute.initialSelEnd : -1;
 
         clearUndoAndSwipeState();
+        resetSelfEditTracker();
         voiceComposingActive = false;
 
         if (!restarting) {
+            clearInlineSuggestions();
             lastSpaceMs = 0L;
             lastCommittedWord = "";
             ctrlActive = false;
@@ -258,7 +782,14 @@ public final class RedlineImeService extends InputMethodService
     @Override
     public void onStartInputView(EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
-        parseEditorInfo(info);
+        inputSessionId++;
+        swipeGeneration.incrementAndGet();
+
+        // Deduplicate parseEditorInfo when onStartInput just parsed the exact same EditorInfo instance
+        if (info != lastParsedEditorInfo) {
+            parseEditorInfo(info);
+            lastParsedEditorInfo = info;
+        }
         if (keyboardView == null) return;
 
         boolean sameFieldClass = restarting
@@ -270,12 +801,17 @@ public final class RedlineImeService extends InputMethodService
         lastStartedFieldId = currentFieldId;
         lastStartedInputType = currentInputType;
 
-        keyboardView.applyPrefs(prefs);
+        if (prefsDirty && prefs != null) {
+            keyboardView.applyPrefs(prefs);
+            applyInlineBarTheme();
+            prefsDirty = false;
+        }
         syncNavBarColor();
-        if (clipboardStore != null) {
+        if (clipboardStore != null && !isPrivateSession()) {
             clipboardStore.captureCurrent();
         }
         clearUndoAndSwipeState();
+        resetSelfEditTracker();
         lastSpaceMs = 0L;
         voiceComposingActive = false;
 
@@ -288,40 +824,58 @@ public final class RedlineImeService extends InputMethodService
         KeyboardLayouts.Layer targetLayer = sameFieldClass ? keyboardView.getLayer() : currentInitialLayer;
         keyboardView.setEditorContext(
                 isPasswordField,
-                isUrlOrEmail,
+                alphaVariant,
                 currentActionLabel,
                 shouldShowDevBar(),
                 targetLayer);
 
-        updateAutoCaps(!sameFieldClass);
-        refreshSuggestions();
+        InputConnection ic = getCurrentInputConnection();
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
+        updateAutoCapsWithBefore(ic, !sameFieldClass, before, snapOffset);
+        refreshSuggestionsWithBefore(ic, before);
+
         tryFlushPendingVoiceText();
-        keyboardView.setIncognito(isIncognitoField || prefs.isIncognitoAlways());
-        if (isIncognitoField && !sameFieldClass) {
+        keyboardView.setIncognito(isIncognitoField || cachedIncognitoAlways);
+        if ((isIncognitoField || cachedIncognitoAlways) && !sameFieldClass) {
             keyboardView.showTransientBanner("◐ INCOGNITO · NOTHING LEARNED OR SAVED");
         }
+        lastStartInputViewMs = SystemClock.uptimeMillis();
     }
 
     @Override
     public void onWindowShown() {
         super.onWindowShown();
-        if (keyboardView != null && prefs != null) {
-            keyboardView.applyPrefs(prefs);
+        boolean recentStartView = (SystemClock.uptimeMillis() - lastStartInputViewMs) < WINDOW_SHOWN_DEDUPE_MS;
+        if (!recentStartView) {
+            if (prefsDirty && keyboardView != null && prefs != null) {
+                keyboardView.applyPrefs(prefs);
+                applyInlineBarTheme();
+                prefsDirty = false;
+            }
+            syncNavBarColor();
+            if (clipboardStore != null && !isPrivateSession()) {
+                clipboardStore.captureCurrent();
+            }
+            tryFlushPendingVoiceText();
+        } else if (pendingExternalVoiceText != null) {
+            tryFlushPendingVoiceText();
         }
-        syncNavBarColor();
-        if (clipboardStore != null) {
-            clipboardStore.captureCurrent();
-        }
-        tryFlushPendingVoiceText();
     }
 
     @Override
     public void onWindowHidden() {
+        swipeGeneration.incrementAndGet();
+        volumeKeyConsumed[0] = false;
+        volumeKeyConsumed[1] = false;
+        clearInlineSuggestions();
         if (voiceController != null && voiceController.isListening()) {
             voiceController.stop(false);
         }
         clearVoiceComposing(getCurrentInputConnection());
         clearUndoAndSwipeState();
+        resetSelfEditTracker();
         ctrlActive = false;
         altActive = false;
         if (keyboardView != null) {
@@ -332,12 +886,19 @@ public final class RedlineImeService extends InputMethodService
 
     @Override
     public void onFinishInputView(boolean finishingInput) {
+        swipeGeneration.incrementAndGet();
+        volumeKeyConsumed[0] = false;
+        volumeKeyConsumed[1] = false;
+        if (finishingInput) {
+            clearInlineSuggestions();
+        }
         if (voiceController != null && voiceController.isListening()) {
             voiceController.stop(true);
         } else {
             clearVoiceComposing(getCurrentInputConnection());
         }
         clearUndoAndSwipeState();
+        resetSelfEditTracker();
         ctrlActive = false;
         altActive = false;
         if (keyboardView != null) {
@@ -348,11 +909,18 @@ public final class RedlineImeService extends InputMethodService
 
     @Override
     public void onFinishInput() {
+        inputSessionId++;
+        swipeGeneration.incrementAndGet();
+        volumeKeyConsumed[0] = false;
+        volumeKeyConsumed[1] = false;
+        clearInlineSuggestions();
         if (voiceController != null && voiceController.isListening()) {
             voiceController.stop(false);
         }
         clearVoiceComposing(getCurrentInputConnection());
         clearUndoAndSwipeState();
+        resetSelfEditTracker();
+        lastParsedEditorInfo = null;
         lastSpaceMs = 0L;
         lastCommittedWord = "";
         ctrlActive = false;
@@ -361,6 +929,21 @@ public final class RedlineImeService extends InputMethodService
         currentSelStart = -1;
         currentSelEnd = -1;
         imeActionId = EditorInfo.IME_ACTION_NONE;
+
+        // Reset field-scoped privacy & context flags and restore clipboard/learning pause states
+        isIncognitoField = false;
+        isPasswordField = false;
+        isTerminalField = false;
+        isTerminalPackage = false;
+        isUrlOrEmail = false;
+        alphaVariant = KeyboardLayouts.ALPHA_STANDARD;
+        isNoSuggestionsField = false;
+        isMultiLine = false;
+        isCapCharactersField = false;
+        currentPackageName = "";
+        currentFieldId = 0;
+        syncPrivacyState();
+
         if (keyboardView != null) {
             keyboardView.setModifiers(false, false);
         }
@@ -387,35 +970,55 @@ public final class RedlineImeService extends InputMethodService
 
         isIncognitoField = info != null
                 && (info.imeOptions & EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING) != 0;
-        boolean privateField = isIncognitoField || isPasswordField
-                || (prefs != null && prefs.isIncognitoAlways());
-        if (wordEngine != null) wordEngine.setLearningPaused(privateField);
-        if (clipboardStore != null) {
-            clipboardStore.setCapturePaused(isIncognitoField || (prefs != null && prefs.isIncognitoAlways()));
-        }
+        syncPrivacyState();
 
-        isUrlOrEmail = cls == InputType.TYPE_CLASS_TEXT && (
-                var == InputType.TYPE_TEXT_VARIATION_URI
-                        || var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+        boolean isEmailVar = cls == InputType.TYPE_CLASS_TEXT && (
+                var == InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
                         || var == InputType.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS);
+        boolean isUriVar = cls == InputType.TYPE_CLASS_TEXT
+                && var == InputType.TYPE_TEXT_VARIATION_URI;
+        isUrlOrEmail = isEmailVar || isUriVar;
+        alphaVariant = isEmailVar ? KeyboardLayouts.ALPHA_EMAIL
+                : (isUriVar ? KeyboardLayouts.ALPHA_URL : KeyboardLayouts.ALPHA_STANDARD);
 
         isTerminalPackage = TERMINAL_PACKAGES.contains(pkg)
                 || pkgLow.contains("termux")
-                || pkgLow.contains("terminal");
+                || pkgLow.contains("terminal")
+                || pkgLow.contains("ssh")
+                || pkgLow.contains("neoterm")
+                || pkgLow.contains("nhterm")
+                || pkgLow.contains("tmux")
+                || pkgLow.contains("xterm")
+                || pkgLow.contains("putty");
 
-        isTerminalField = inputType == InputType.TYPE_NULL || isTerminalPackage;
+        // Refined heuristic: avoid misclassifying games, Compose/Canvas views, or search bars as terminals
+        boolean hasTextMetadata = info != null && (
+                info.initialSelStart >= 0
+                        || info.initialSelEnd >= 0
+                        || !TextUtils.isEmpty(info.hintText)
+                        || !TextUtils.isEmpty(info.actionLabel)
+                        || ((info.imeOptions & EditorInfo.IME_MASK_ACTION) != EditorInfo.IME_ACTION_NONE
+                        && (info.imeOptions & EditorInfo.IME_MASK_ACTION) != EditorInfo.IME_ACTION_UNSPECIFIED));
+        boolean isRawRemoteTerminal = (inputType == InputType.TYPE_NULL)
+                && !hasTextMetadata
+                && !getPackageName().equals(pkg)
+                && isLikelyRemoteOrConsolePackage(pkgLow);
+        isTerminalField = isTerminalPackage || isRawRemoteTerminal;
 
         isMultiLine = cls == InputType.TYPE_CLASS_TEXT && (
                 (flags & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
                         || (flags & InputType.TYPE_TEXT_FLAG_IME_MULTI_LINE) != 0);
+
+        isCapCharactersField = cls == InputType.TYPE_CLASS_TEXT
+                && (flags & InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0;
 
         isNoSuggestionsField = isPasswordField
                 || cls == InputType.TYPE_CLASS_NUMBER
                 || cls == InputType.TYPE_CLASS_PHONE
                 || cls == InputType.TYPE_CLASS_DATETIME
                 || (cls == InputType.TYPE_CLASS_TEXT && (
-                        (flags & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
-                                || var == InputType.TYPE_TEXT_VARIATION_FILTER));
+                (flags & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
+                        || var == InputType.TYPE_TEXT_VARIATION_FILTER));
 
         if (cls == InputType.TYPE_CLASS_NUMBER || cls == InputType.TYPE_CLASS_PHONE) {
             currentInitialLayer = KeyboardLayouts.Layer.NUMPAD;
@@ -456,11 +1059,21 @@ public final class RedlineImeService extends InputMethodService
         }
     }
 
+    private static boolean isLikelyRemoteOrConsolePackage(String pkgLow) {
+        return pkgLow.contains("vnc")
+                || pkgLow.contains("rdp")
+                || pkgLow.contains("x11")
+                || pkgLow.contains("xserver")
+                || pkgLow.contains("xsdl")
+                || pkgLow.contains("dosbox")
+                || pkgLow.contains("qemu")
+                || pkgLow.contains("limbo")
+                || pkgLow.contains("linux");
+    }
+
     private boolean shouldShowDevBar() {
         if (prefs == null) return false;
-        boolean autoTerm = prefs.isAutoDevTermux()
-                && (isTerminalPackage || (currentInputType == InputType.TYPE_NULL && !getPackageName().equals(currentPackageName)));
-        return prefs.isDevBarDefault() || autoTerm;
+        return cachedDevBarDefault || (cachedAutoDevTermux && isTerminalPackage);
     }
 
     private void clearUndoAndSwipeState() {
@@ -471,36 +1084,66 @@ public final class RedlineImeService extends InputMethodService
         lastAutoFixOriginal = null;
         lastAutoFixCommittedLen = 0;
         lastAutoFixCommittedText = null;
+        lastAutoFixWasShortcut = false;
         undoCommitUptimeMs = 0L;
+    }
+
+    private void resetSelfEditTracker() {
+        editToken++;
+        lastHandledEditToken = editToken;
+        pendingSelfEditCount = 0;
+        predictedCursor = -1;
+        selfEditRangeLo = -1;
+        selfEditRangeHi = -1;
+        lastSelfEditMs = 0L;
+    }
+
+    private void markSelfEdit(int deltaChars) {
+        long now = SystemClock.uptimeMillis();
+        if (pendingSelfEditCount == 0 || (now - lastSelfEditMs) > SELF_EDIT_ECHO_WINDOW_MS) {
+            if (currentSelStart >= 0 && currentSelEnd >= 0) {
+                int base = Math.min(currentSelStart, currentSelEnd);
+                predictedCursor = Math.max(0, base + deltaChars);
+                selfEditRangeLo = predictedCursor;
+                selfEditRangeHi = predictedCursor;
+            } else {
+                predictedCursor = -1;
+                selfEditRangeLo = -1;
+                selfEditRangeHi = -1;
+            }
+            pendingSelfEditCount = 1;
+        } else {
+            if (predictedCursor >= 0) {
+                predictedCursor = Math.max(0, predictedCursor + deltaChars);
+                selfEditRangeLo = Math.min(selfEditRangeLo, predictedCursor);
+                selfEditRangeHi = Math.max(selfEditRangeHi, predictedCursor);
+            }
+            pendingSelfEditCount++;
+        }
+        editToken++;
+        lastSelfEditMs = now;
     }
 
     private void clearVoiceComposing(InputConnection ic) {
         if (voiceComposingActive) {
             voiceComposingActive = false;
-            if (ic != null) {
-                try {
-                    ic.setComposingText("", 1);
-                } catch (Throwable ignored) {}
-            }
+            safeSetComposingText(ic, "", 1);
         }
     }
 
     private void finishVoiceComposingIfActive(InputConnection ic) {
         if (voiceComposingActive) {
             voiceComposingActive = false;
-            if (ic != null) {
-                try {
-                    ic.finishComposingText();
-                } catch (Throwable ignored) {}
-            }
+            safeFinishComposingText(ic);
         }
     }
 
     private void tryFlushPendingVoiceText() {
+        if (destroyed) return;
         String txt = pendingExternalVoiceText;
         if (txt == null || txt.isEmpty()) return;
         if (SystemClock.uptimeMillis() - pendingExternalVoiceMs > EXTERNAL_VOICE_TTL_MS) {
-            pendingExternalVoiceText = null;
+            clearPendingExternalVoice();
             return;
         }
         InputConnection ic = getCurrentInputConnection();
@@ -510,11 +1153,21 @@ public final class RedlineImeService extends InputMethodService
         if (getPackageName().equals(ei.packageName) && ei.inputType == InputType.TYPE_NULL) {
             return;
         }
-        if (isPasswordField) {
-            pendingExternalVoiceText = null;
+        // Strictly verify originating (packageName, fieldId) — fail closed on missing origin
+        String originPkg = pendingExternalVoicePkg;
+        int originFieldId = pendingExternalVoiceFieldId;
+        String activePkg = ei.packageName != null ? ei.packageName : "";
+        if (originPkg == null || originPkg.isEmpty()
+                || !originPkg.equals(activePkg)
+                || originFieldId != ei.fieldId) {
+            clearPendingExternalVoice();
             return;
         }
-        pendingExternalVoiceText = null;
+        if (isPasswordField) {
+            clearPendingExternalVoice();
+            return;
+        }
+        clearPendingExternalVoice();
         onVoiceFinal(txt);
     }
 
@@ -522,66 +1175,114 @@ public final class RedlineImeService extends InputMethodService
     public void onUpdateSelection(int oldSelStart, int oldSelEnd, int newSelStart, int newSelEnd,
                                   int candidatesStart, int candidatesEnd) {
         super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd);
+        long now = SystemClock.uptimeMillis();
         currentSelStart = newSelStart;
         currentSelEnd = newSelEnd;
 
-        InputConnection ic = getCurrentInputConnection();
         boolean hasSelectionRange = (newSelStart != newSelEnd);
-        boolean outsideEchoWindow = undoCommitUptimeMs > 0L
-                && (SystemClock.uptimeMillis() - undoCommitUptimeMs) > UNDO_ECHO_WINDOW_MS;
         boolean selectionChanged = (newSelStart != oldSelStart || newSelEnd != oldSelEnd);
-
-        if (hasSelectionRange || (outsideEchoWindow && selectionChanged)) {
-            clearUndoAndSwipeState();
-            lastSpaceMs = 0L;
-        } else if (ic != null) {
-            if (lastAutoFixCommittedText != null && !textBeforeCursorMatches(ic, lastAutoFixCommittedText)) {
-                lastAutoFixOriginal = null;
-                lastAutoFixCommittedLen = 0;
-                lastAutoFixCommittedText = null;
-            }
-            if (lastSwipedCommittedText != null && !textBeforeCursorMatches(ic, lastSwipedCommittedText)) {
-                lastSwipedTotalChars = 0;
-                lastSwipedCommittedText = null;
-                lastSwipedHadLeadingSpace = false;
-            }
-            if (lastAutoTrailingSpace && !textBeforeCursorMatches(ic, " ")) {
-                lastAutoTrailingSpace = false;
-            }
-        }
 
         if (voiceComposingActive && candidatesStart == -1 && candidatesEnd == -1 && selectionChanged) {
             voiceComposingActive = false;
         }
 
+        // Fast-path: skip redundant IPC + WordEngine passes for self-initiated edit echoes
+        if (!hasSelectionRange
+                && pendingSelfEditCount > 0
+                && editToken != lastHandledEditToken
+                && (now - lastSelfEditMs) <= SELF_EDIT_ECHO_WINDOW_MS
+                && (predictedCursor < 0 || (newSelStart >= selfEditRangeLo && newSelStart <= selfEditRangeHi))) {
+            pendingSelfEditCount--;
+            if (predictedCursor >= 0 && newSelStart == predictedCursor) {
+                pendingSelfEditCount = 0;
+                predictedCursor = -1;
+                lastHandledEditToken = editToken;
+            } else if (pendingSelfEditCount <= 0) {
+                pendingSelfEditCount = 0;
+                predictedCursor = -1;
+                lastHandledEditToken = editToken;
+            }
+            return;
+        }
+
+        // External cursor move, selection range, or out-of-window update: reset echo tracker
+        pendingSelfEditCount = 0;
+        predictedCursor = -1;
+        lastHandledEditToken = editToken;
+
+        InputConnection ic = getCurrentInputConnection();
+        boolean outsideEchoWindow = undoCommitUptimeMs > 0L
+                && (now - undoCommitUptimeMs) > UNDO_ECHO_WINDOW_MS;
+
+        TextSnapshot snap = null;
+        if (hasSelectionRange || (outsideEchoWindow && selectionChanged)) {
+            clearUndoAndSwipeState();
+            lastSpaceMs = 0L;
+        } else if (ic != null && (lastAutoFixCommittedText != null
+                || lastSwipedCommittedText != null
+                || lastAutoTrailingSpace)) {
+            snap = readTextSnapshot(ic, false);
+            CharSequence before = snap != null ? snap.before : null;
+            if (lastAutoFixCommittedText != null && !endsWithText(before, lastAutoFixCommittedText)) {
+                lastAutoFixOriginal = null;
+                lastAutoFixCommittedLen = 0;
+                lastAutoFixCommittedText = null;
+                lastAutoFixWasShortcut = false;
+            }
+            if (lastSwipedCommittedText != null && !endsWithText(before, lastSwipedCommittedText)) {
+                lastSwipedTotalChars = 0;
+                lastSwipedCommittedText = null;
+                lastSwipedHadLeadingSpace = false;
+            }
+            if (lastAutoTrailingSpace && !endsWithText(before, " ")) {
+                lastAutoTrailingSpace = false;
+            }
+        }
+
         if (keyboardView != null && !voiceComposingActive) {
-            updateAutoCaps(false);
+            if (snap == null && ic != null) {
+                snap = readTextSnapshot(ic, false);
+            }
+            CharSequence before = snap != null ? snap.before : null;
+            int snapOffset = snap != null ? snap.offset : -1;
+            updateAutoCapsWithBefore(ic, false, before, snapOffset);
             if (lastSwipedTotalChars == 0) {
-                refreshSuggestions();
+                refreshSuggestionsWithBefore(ic, before);
             }
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void syncNavBarColor() {
         try {
             Dialog d = getWindow();
             if (d != null) {
                 Window w = d.getWindow();
                 if (w != null && prefs != null) {
-                    w.setNavigationBarColor(prefs.getTheme().deckBg);
+                    RedlineTheme theme = prefs.getResolvedTheme(this);
+                    w.setNavigationBarColor(theme.deckBg);
                     if (Build.VERSION.SDK_INT >= 29) {
                         w.setNavigationBarContrastEnforced(false);
                     }
+                    // Adaptive WCAG relative luminance: crisp dark nav icons on light themes
+                    boolean lightNav = RedlineTheme.relativeLuminance(theme.deckBg) > 0.45;
                     if (Build.VERSION.SDK_INT >= 30) {
                         WindowInsetsController wic = w.getInsetsController();
                         if (wic != null) {
-                            wic.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
+                            wic.setSystemBarsAppearance(
+                                    lightNav ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0,
+                                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS);
                         }
                     } else {
                         View decor = w.getDecorView();
                         if (decor != null) {
                             int vis = decor.getSystemUiVisibility();
-                            decor.setSystemUiVisibility(vis & ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+                            if (lightNav) {
+                                vis |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                            } else {
+                                vis &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                            }
+                            decor.setSystemUiVisibility(vis);
                         }
                     }
                 }
@@ -596,17 +1297,88 @@ public final class RedlineImeService extends InputMethodService
         if (swipeDecoder != null) {
             swipeDecoder.updateKeyGeometry(centersX, centersY, keyWidth);
         }
+        if (wordEngine != null) {
+            wordEngine.updateKeyGeometry(centersX, centersY, keyWidth);
+        }
     }
 
     @Override
     public void onSwipeGesture(float[] xs, float[] ys, int count, float keyWidth, int shiftSnapshot) {
+        if (destroyed || swipeDecoder == null || wordEngine == null || xs == null || ys == null) return;
         InputConnection ic = getCurrentInputConnection();
-        if (ic == null || swipeDecoder == null || wordEngine == null) return;
+        if (ic == null) return;
+
+        int safeCount = Math.min(count, Math.min(xs.length, ys.length));
+        if (safeCount < 2) return;
 
         finishVoiceComposingIfActive(ic);
+        if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_SPACE);
 
-        List<String> rawCandidates = swipeDecoder.decode(xs, ys, count, keyWidth, wordEngine.getUserBoostSnapshot());
-        if (rawCandidates == null || rawCandidates.isEmpty()) return;
+        // Snapshot stroke arrays before dispatching off-UI (RedlineKeyboardView reuses its buffers)
+        final float[] xsCopy = Arrays.copyOf(xs, safeCount);
+        final float[] ysCopy = Arrays.copyOf(ys, safeCount);
+        final long gen = swipeGeneration.incrementAndGet();
+        final int fieldSession = inputSessionId;
+        final boolean privSession = isPrivateSession();
+        final String prevWordCtx = privSession ? "" : lastCommittedWord;
+        final SwipeDecoder decoderRef = swipeDecoder;
+        final WordEngine engineRef = wordEngine;
+        final ExecutorService exec = swipeExecutor;
+        if (exec == null || exec.isShutdown()) return;
+
+        try {
+            exec.execute(() -> {
+                if (destroyed || swipeGeneration.get() != gen) return;
+                Map<String, Integer> boost = privSession
+                        ? Collections.emptyMap()
+                        : engineRef.getUserBoostSnapshot();
+                List<String> rawCandidates = decodeSwipeSafe(
+                        decoderRef, xsCopy, ysCopy, safeCount, keyWidth,
+                        boost, prevWordCtx, privSession ? null : engineRef);
+                if (destroyed || swipeGeneration.get() != gen
+                        || rawCandidates == null || rawCandidates.isEmpty()) {
+                    return;
+                }
+                mainHandler.post(() -> {
+                    if (destroyed || swipeGeneration.get() != gen || inputSessionId != fieldSession) {
+                        return;
+                    }
+                    commitSwipeCandidates(rawCandidates, shiftSnapshot);
+                });
+            });
+        } catch (RejectedExecutionException ignored) {}
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> decodeSwipeSafe(SwipeDecoder decoder, float[] xs, float[] ys,
+                                                int count, float keyWidth,
+                                                Map<String, Integer> boost,
+                                                String prevWord, WordEngine engine) {
+        if (!swipeContextMethodChecked) {
+            try {
+                swipeContextDecodeMethod = SwipeDecoder.class.getMethod(
+                        "decode", float[].class, float[].class, int.class, float.class,
+                        Map.class, String.class, WordEngine.class);
+            } catch (Throwable ignored) {
+                swipeContextDecodeMethod = null;
+            }
+            swipeContextMethodChecked = true;
+        }
+        Method m = swipeContextDecodeMethod;
+        if (m != null) {
+            try {
+                Object res = m.invoke(decoder, xs, ys, count, keyWidth, boost, prevWord, engine);
+                if (res instanceof List<?>) {
+                    return (List<String>) res;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return decoder.decode(xs, ys, count, keyWidth, boost);
+    }
+
+    private void commitSwipeCandidates(List<String> rawCandidates, int shiftSnapshot) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null || rawCandidates == null || rawCandidates.isEmpty()) return;
 
         List<String> formatted = new ArrayList<>(rawCandidates.size());
         for (String w : rawCandidates) {
@@ -615,10 +1387,13 @@ public final class RedlineImeService extends InputMethodService
 
         String best = formatted.get(0);
         boolean allowAutoSpacing = !isPasswordField && !isUrlOrEmail && !isTerminalField;
-        boolean needLeadSpace = allowAutoSpacing && shouldInsertLeadingSpace(ic);
+        TextSnapshot snap = allowAutoSpacing ? readTextSnapshot(ic, false) : null;
+        boolean needLeadSpace = allowAutoSpacing
+                && shouldInsertLeadingSpaceFrom(snap != null ? snap.before : null);
         boolean addTrailSpace = allowAutoSpacing;
         String toCommit = (needLeadSpace ? " " : "") + best + (addTrailSpace ? " " : "");
-        ic.commitText(toCommit, 1);
+        if (!safeCommitText(ic, toCommit, 1)) return;
+        markSelfEdit(toCommit.length());
 
         clearUndoAndSwipeState();
         lastSwipedTotalChars = toCommit.length();
@@ -629,7 +1404,7 @@ public final class RedlineImeService extends InputMethodService
         undoCommitUptimeMs = SystemClock.uptimeMillis();
         lastSpaceMs = 0L;
 
-        if (!isPasswordField && !isTerminalField && !isNoSuggestionsField) {
+        if (!isPrivateSession() && !isTerminalField && !isNoSuggestionsField && wordEngine != null) {
             wordEngine.learnWord(rawCandidates.get(0));
             if (!lastCommittedWord.isEmpty()) {
                 wordEngine.learnBigram(lastCommittedWord, rawCandidates.get(0));
@@ -637,14 +1412,10 @@ public final class RedlineImeService extends InputMethodService
             lastCommittedWord = rawCandidates.get(0);
         }
 
-        if (shiftState == RedlineKeyboardView.SHIFT_ONCE) {
-            shiftState = RedlineKeyboardView.SHIFT_OFF;
-            shiftFromAutoCaps = false;
-            if (keyboardView != null) keyboardView.setShiftState(shiftState);
-        }
+        resetOneShotShift();
 
         if (keyboardView != null) {
-            if (isPasswordField || isNoSuggestionsField || !prefs.isSuggestionsEnabled()) {
+            if (isPasswordField || isNoSuggestionsField || !cachedSuggestionsEnabled) {
                 keyboardView.setSuggestions(Collections.emptyList(), null);
             } else {
                 keyboardView.setSuggestions(formatted, null);
@@ -652,8 +1423,7 @@ public final class RedlineImeService extends InputMethodService
         }
     }
 
-    private boolean shouldInsertLeadingSpace(InputConnection ic) {
-        CharSequence before = safeGetTextBeforeCursor(ic, 2);
+    private static boolean shouldInsertLeadingSpaceFrom(CharSequence before) {
         if (before == null || before.length() == 0) return false;
         char last = before.charAt(before.length() - 1);
         return Character.isLetterOrDigit(last)
@@ -676,6 +1446,15 @@ public final class RedlineImeService extends InputMethodService
 
     @Override
     public void onVoiceToggle() {
+        if (isPasswordField) {
+            if (voiceController != null && voiceController.isListening()) {
+                voiceController.stop(false);
+            }
+            if (keyboardView != null) {
+                keyboardView.showTransientBanner("VOICE DISABLED IN PASSWORDS");
+            }
+            return;
+        }
         if (voiceController != null) {
             voiceController.toggle();
         }
@@ -706,12 +1485,11 @@ public final class RedlineImeService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
         if (ic != null && partialText != null && !partialText.isEmpty() && !isTerminalField && !isPasswordField) {
             if (!voiceComposingActive) {
-                voiceComposingNeedSpace = shouldInsertLeadingSpace(ic);
+                TextSnapshot snap = readTextSnapshot(ic, false);
+                voiceComposingNeedSpace = shouldInsertLeadingSpaceFrom(snap != null ? snap.before : null);
                 voiceComposingActive = true;
             }
-            try {
-                ic.setComposingText((voiceComposingNeedSpace ? " " : "") + partialText, 1);
-            } catch (Throwable ignored) {}
+            safeSetComposingText(ic, (voiceComposingNeedSpace ? " " : "") + partialText, 1);
         }
     }
 
@@ -719,6 +1497,10 @@ public final class RedlineImeService extends InputMethodService
     public void onVoiceFinal(String formattedText) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || formattedText == null || formattedText.isEmpty()) return;
+        if (isPasswordField) {
+            clearVoiceComposing(ic);
+            return;
+        }
 
         // Dedupe guard against duplicate OEM recognizer callbacks within 700ms
         long now = SystemClock.uptimeMillis();
@@ -729,6 +1511,7 @@ public final class RedlineImeService extends InputMethodService
         lastVoiceFinalText = formattedText;
         lastVoiceFinalMs = now;
 
+        swipeGeneration.incrementAndGet();
         String out = formattedText;
         if (shiftState == RedlineKeyboardView.SHIFT_LOCK) {
             out = out.toUpperCase(Locale.US);
@@ -737,31 +1520,37 @@ public final class RedlineImeService extends InputMethodService
         }
 
         boolean allowAutoSpace = !isTerminalField && !isUrlOrEmail && !isPasswordField;
-        boolean needSpace = voiceComposingActive
-                ? voiceComposingNeedSpace
-                : (allowAutoSpace
-                    && shouldInsertLeadingSpace(ic)
-                    && !out.startsWith(".") && !out.startsWith(",")
-                    && !out.startsWith("!") && !out.startsWith("?")
-                    && !out.startsWith(";") && !out.startsWith(":"));
+        boolean needSpace;
+        if (voiceComposingActive) {
+            needSpace = voiceComposingNeedSpace;
+        } else if (allowAutoSpace
+                && !out.startsWith(".") && !out.startsWith(",")
+                && !out.startsWith("!") && !out.startsWith("?")
+                && !out.startsWith(";") && !out.startsWith(":")) {
+            TextSnapshot snap = readTextSnapshot(ic, false);
+            needSpace = shouldInsertLeadingSpaceFrom(snap != null ? snap.before : null);
+        } else {
+            needSpace = false;
+        }
 
         // commitText cleanly replaces active composing text ONCE with zero duplication
         voiceComposingActive = false;
         boolean addTrail = allowAutoSpace && !out.endsWith("\n") && !out.endsWith(" ");
-        ic.commitText((needSpace ? " " : "") + out + (addTrail ? " " : ""), 1);
+        String committed = (needSpace ? " " : "") + out + (addTrail ? " " : "");
+        if (!safeCommitText(ic, committed, 1)) return;
+        markSelfEdit(committed.length());
 
         clearUndoAndSwipeState();
         lastAutoTrailingSpace = addTrail;
         undoCommitUptimeMs = now;
         lastSpaceMs = 0L;
 
-        if (shiftState == RedlineKeyboardView.SHIFT_ONCE) {
-            shiftState = RedlineKeyboardView.SHIFT_OFF;
-            shiftFromAutoCaps = false;
-            if (keyboardView != null) keyboardView.setShiftState(shiftState);
-        }
-        updateAutoCaps(false);
-        refreshSuggestions();
+        resetOneShotShift();
+        TextSnapshot afterSnap = readTextSnapshot(ic, false);
+        CharSequence afterBefore = afterSnap != null ? afterSnap.before : null;
+        int snapOffset = afterSnap != null ? afterSnap.offset : -1;
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
     @Override
@@ -769,19 +1558,35 @@ public final class RedlineImeService extends InputMethodService
         if (keyboardView != null) {
             keyboardView.showTransientBanner("GRANT MIC ACCESS...");
         }
-        try {
-            Intent i = new Intent(this, VoiceCaptureActivity.class);
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
-            startActivity(i);
-        } catch (Throwable ignored) {}
+        launchVoiceCaptureActivity();
     }
 
     @Override
     public void onVoiceNeedForegroundFallback() {
         clearVoiceComposing(getCurrentInputConnection());
+        launchVoiceCaptureActivity();
+    }
+
+    private void launchVoiceCaptureActivity() {
+        if (isPasswordField) return;
+        String originPkg = currentPackageName;
+        int originFieldId = currentFieldId;
+        if (originPkg == null || originPkg.isEmpty()) {
+            EditorInfo ei = getCurrentInputEditorInfo();
+            if (ei != null && ei.packageName != null) {
+                originPkg = ei.packageName;
+                originFieldId = ei.fieldId;
+            }
+        }
+        externalVoiceOriginPkg = originPkg;
+        externalVoiceOriginFieldId = originFieldId;
         try {
             Intent i = new Intent(this, VoiceCaptureActivity.class);
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+            if (originPkg != null && !originPkg.isEmpty()) {
+                i.putExtra(VoiceCaptureActivity.EXTRA_ORIGIN_PKG, originPkg);
+                i.putExtra(VoiceCaptureActivity.EXTRA_ORIGIN_FIELD_ID, originFieldId);
+            }
             startActivity(i);
         } catch (Throwable ignored) {}
     }
@@ -796,12 +1601,71 @@ public final class RedlineImeService extends InputMethodService
 
     // ===================== KEY EVENTS =====================
 
+    // ---- Hardware volume keys -> keyboard actions (customisable in Settings ▸ Volume keys) ----
+    private static final KeySpec VOL_SPACE = KeySpec.special(KeySpec.CODE_SPACE, " ", null, 1f, true);
+    private static final KeySpec VOL_ENTER = KeySpec.special(KeySpec.CODE_ENTER, "⏎", null, 1f, false);
+    private static final KeySpec VOL_TAB = KeySpec.special(KeySpec.CODE_TAB, "TAB", null, 1f, false);
+    private final boolean[] volumeKeyConsumed = new boolean[2];
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        int slot = volumeSlot(keyCode);
+        if (slot >= 0 && prefs != null && keyboardView != null && isInputViewShown()) {
+            if (keyboardView.isArcadeActive() && cachedVolInGame) {
+                if (event.getRepeatCount() == 0) keyboardView.arcadeVolumeKey(slot == 0);
+                volumeKeyConsumed[slot] = true;
+                return true;
+            }
+            int action = slot == 0 ? cachedVolDownAction : cachedVolUpAction;
+            if (action != 0) {
+                if (event.getRepeatCount() == 0 || (cachedVolRepeat && action != 7)) {
+                    performVolumeAction(action);
+                }
+                volumeKeyConsumed[slot] = true;
+                return true;
+            }
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        int slot = volumeSlot(keyCode);
+        if (slot >= 0 && volumeKeyConsumed[slot]) {
+            volumeKeyConsumed[slot] = false;
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
+    }
+
+    private static int volumeSlot(int keyCode) {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return 0;
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) return 1;
+        return -1;
+    }
+
+    private void performVolumeAction(int action) {
+        switch (action) {
+            case 1: onKeyPress(VOL_SPACE, false); break;
+            case 2: onDeleteChar(); break;
+            case 3: onKeyPress(VOL_ENTER, false); break;
+            case 4: onCursorMove(-1); break;
+            case 5: onCursorMove(1); break;
+            case 6: onKeyPress(VOL_TAB, false); break;
+            case 7: onShiftToggle(); break;
+            default: return;
+        }
+        onHaptic(true);
+    }
+
     @Override
     public void onKeyPress(KeySpec key, boolean shifted) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || key == null) return;
 
+        swipeGeneration.incrementAndGet();
         finishVoiceComposingIfActive(ic);
+        if (soundEngine != null) soundEngine.playKey(key.code);
         lastSwipedTotalChars = 0;
         lastSwipedCommittedText = null;
         lastSwipedHadLeadingSpace = false;
@@ -811,8 +1675,19 @@ public final class RedlineImeService extends InputMethodService
                 sendHardwareKey(ic, KeyEvent.KEYCODE_ESCAPE, currentMeta());
                 clearOneShotMods();
                 return;
+            case KeySpec.CODE_CTRL_C:
+                clearUndoAndSwipeState();
+                sendHardwareKey(ic, KeyEvent.KEYCODE_C, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+                clearOneShotMods();
+                return;
             case KeySpec.CODE_TAB:
                 sendHardwareKey(ic, KeyEvent.KEYCODE_TAB, currentMeta());
+                clearOneShotMods();
+                return;
+            case KeySpec.CODE_SHIFT_TAB:
+                clearUndoAndSwipeState();
+                sendHardwareKey(ic, KeyEvent.KEYCODE_TAB,
+                        KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON | currentMeta());
                 clearOneShotMods();
                 return;
             case KeySpec.CODE_LEFT:
@@ -822,6 +1697,18 @@ public final class RedlineImeService extends InputMethodService
             case KeySpec.CODE_RIGHT:
                 clearUndoAndSwipeState();
                 sendHardwareKey(ic, KeyEvent.KEYCODE_DPAD_RIGHT, currentMeta());
+                return;
+            case KeySpec.CODE_WORD_LEFT:
+                clearUndoAndSwipeState();
+                sendHardwareKey(ic, KeyEvent.KEYCODE_DPAD_LEFT,
+                        KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON | currentMeta());
+                clearOneShotMods();
+                return;
+            case KeySpec.CODE_WORD_RIGHT:
+                clearUndoAndSwipeState();
+                sendHardwareKey(ic, KeyEvent.KEYCODE_DPAD_RIGHT,
+                        KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON | currentMeta());
+                clearOneShotMods();
                 return;
             case KeySpec.CODE_UP:
                 clearUndoAndSwipeState();
@@ -839,14 +1726,26 @@ public final class RedlineImeService extends InputMethodService
                 clearUndoAndSwipeState();
                 sendHardwareKey(ic, KeyEvent.KEYCODE_MOVE_END, currentMeta());
                 return;
+            case KeySpec.CODE_PAGE_UP:
+                clearUndoAndSwipeState();
+                sendHardwareKey(ic, KeyEvent.KEYCODE_PAGE_UP, currentMeta());
+                clearOneShotMods();
+                return;
+            case KeySpec.CODE_PAGE_DOWN:
+                clearUndoAndSwipeState();
+                sendHardwareKey(ic, KeyEvent.KEYCODE_PAGE_DOWN, currentMeta());
+                clearOneShotMods();
+                return;
             case KeySpec.CODE_PASTE:
                 handlePaste(ic);
                 return;
             case KeySpec.CODE_COPY:
-                ic.performContextMenuAction(android.R.id.copy);
+                if (!isPasswordField) {
+                    safePerformContextMenuAction(ic, android.R.id.copy);
+                }
                 return;
             case KeySpec.CODE_SELECT_ALL:
-                ic.performContextMenuAction(android.R.id.selectAll);
+                safePerformContextMenuAction(ic, android.R.id.selectAll);
                 return;
             case KeySpec.CODE_ENTER:
                 handleEnter(ic);
@@ -881,32 +1780,42 @@ public final class RedlineImeService extends InputMethodService
         }
 
         clearUndoAndSwipeState();
-        ic.commitText(out, 1);
+        if (!safeCommitText(ic, out, 1)) return;
+        markSelfEdit(out.length());
         lastSpaceMs = 0L;
 
-        if (shiftState == RedlineKeyboardView.SHIFT_ONCE) {
-            shiftState = RedlineKeyboardView.SHIFT_OFF;
-            shiftFromAutoCaps = false;
-            if (keyboardView != null) keyboardView.setShiftState(shiftState);
+        if (isCapCharactersField && cachedAutoCapsEnabled
+                && !isPasswordField && !isTerminalField && !isUrlOrEmail && !isNoSuggestionsField) {
+            if (shiftState == RedlineKeyboardView.SHIFT_OFF) {
+                shiftState = RedlineKeyboardView.SHIFT_ONCE;
+                shiftFromAutoCaps = true;
+                if (keyboardView != null) keyboardView.setShiftState(shiftState);
+            }
+        } else {
+            resetOneShotShift();
         }
-        refreshSuggestions();
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        refreshSuggestionsWithBefore(ic, snap != null ? snap.before : null);
     }
 
     private void handlePaste(InputConnection ic) {
         clearUndoAndSwipeState();
-        boolean pasted = false;
-        try {
-            pasted = ic.performContextMenuAction(android.R.id.paste);
-        } catch (Throwable ignored) {}
+        boolean pasted = safePerformContextMenuAction(ic, android.R.id.paste);
         if (!pasted && clipboardStore != null) {
             String latest = clipboardStore.getLatestText();
             if (latest != null && !latest.isEmpty()) {
-                ic.commitText(latest, 1);
+                pasted = safeCommitText(ic, latest, 1);
             }
         }
+        if (!pasted) {
+            pasteSystemText(ic);
+        }
         lastSpaceMs = 0L;
-        updateAutoCaps(false);
-        refreshSuggestions();
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
+        updateAutoCapsWithBefore(ic, false, before, snapOffset);
+        refreshSuggestionsWithBefore(ic, before);
     }
 
     private static boolean isSentenceOrClausePunct(char c) {
@@ -914,40 +1823,48 @@ public final class RedlineImeService extends InputMethodService
     }
 
     private void handlePunctuation(InputConnection ic, String punct) {
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
+
         // Absorb verified auto-trailing space from swipe / suggestion / voice so "hello " + "." -> "hello. "
         if (lastAutoTrailingSpace && !isTerminalField && !isUrlOrEmail && !isPasswordField
-                && canAbsorbTrailingSpace(ic)) {
-            ic.beginBatchEdit();
+                && canAbsorbTrailingSpaceFrom(before)) {
+            safeBeginBatchEdit(ic);
             try {
-                ic.deleteSurroundingText(1, 0);
-                ic.commitText(punct + " ", 1);
+                safeDeleteSurroundingText(ic, 1, 0);
+                safeCommitText(ic, punct + " ", 1);
             } finally {
-                ic.endBatchEdit();
+                safeEndBatchEdit(ic);
             }
+            markSelfEdit(punct.length());
             clearUndoAndSwipeState();
             lastSpaceMs = 0L;
             resetOneShotShift();
-            updateAutoCaps(false);
-            refreshSuggestions();
+            CharSequence afterBefore = replaceSuffix(before, 1, punct + " ", snapOffset);
+            updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+            refreshSuggestionsWithBefore(ic, afterBefore);
             return;
         }
 
         lastAutoTrailingSpace = false;
-        ic.beginBatchEdit();
+        AutoCorrectResult ac;
+        safeBeginBatchEdit(ic);
         try {
-            maybeAutoCorrectCurrentWord(ic, punct);
-            ic.commitText(punct, 1);
+            ac = maybeAutoCorrectCurrentWord(ic, punct, before);
+            safeCommitText(ic, punct, 1);
         } finally {
-            ic.endBatchEdit();
+            safeEndBatchEdit(ic);
         }
+        markSelfEdit(ac.deltaChars + punct.length());
         lastSpaceMs = 0L;
         resetOneShotShift();
-        updateAutoCaps(false);
-        refreshSuggestions();
+        CharSequence afterBefore = replaceSuffix(ac.beforeAfterFix, 0, punct, snapOffset);
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
-    private boolean canAbsorbTrailingSpace(InputConnection ic) {
-        CharSequence before = safeGetTextBeforeCursor(ic, 2);
+    private static boolean canAbsorbTrailingSpaceFrom(CharSequence before) {
         return before != null && before.length() >= 2
                 && before.charAt(before.length() - 1) == ' '
                 && !Character.isWhitespace(before.charAt(before.length() - 2));
@@ -966,7 +1883,9 @@ public final class RedlineImeService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || text == null || text.isEmpty()) return;
 
+        swipeGeneration.incrementAndGet();
         finishVoiceComposingIfActive(ic);
+        if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_SPACE);
 
         if ((ctrlActive || altActive) && text.length() == 1) {
             if (sendModifiedChar(ic, text.charAt(0))) {
@@ -982,17 +1901,143 @@ public final class RedlineImeService extends InputMethodService
         }
 
         clearUndoAndSwipeState();
-        ic.commitText(text, 1);
+        if (!safeCommitText(ic, text, 1)) return;
+        markSelfEdit(text.length());
         lastSpaceMs = 0L;
         resetOneShotShift();
-        updateAutoCaps(false);
-        refreshSuggestions();
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
+        updateAutoCapsWithBefore(ic, false, before, snapOffset);
+        refreshSuggestionsWithBefore(ic, before);
+    }
+
+    @Override
+    public void onWritingKey(String before, String after) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+        String safeBefore = before != null ? before : "";
+        String safeAfter = after != null ? after : "";
+        if (safeBefore.isEmpty() && safeAfter.isEmpty()) return;
+
+        swipeGeneration.incrementAndGet();
+        finishVoiceComposingIfActive(ic);
+        clearUndoAndSwipeState();
+        clearOneShotMods();
+        lastSpaceMs = 0L;
+        if (soundEngine != null) soundEngine.playKey(0);
+
+        if (safeAfter.isEmpty()) {
+            if (!safeCommitText(ic, safeBefore, 1)) return;
+            markSelfEdit(safeBefore.length());
+        } else {
+            TextSnapshot snap = readTextSnapshot(ic, true);
+            CharSequence selected = snap != null ? snap.selected : null;
+            String selStr = selected != null ? selected.toString() : "";
+            // Commit the suffix with the cursor before it, then fill in the prefix and selection.
+            safeBeginBatchEdit(ic);
+            try {
+                if (safeCommitText(ic, safeAfter, 0)) {
+                    safeCommitText(ic, safeBefore + selStr, 1);
+                }
+            } finally {
+                safeEndBatchEdit(ic);
+            }
+            markSelfEdit(safeBefore.length() + selStr.length());
+        }
+        resetOneShotShift();
+        TextSnapshot afterSnap = readTextSnapshot(ic, false);
+        CharSequence afterBefore = afterSnap != null ? afterSnap.before : null;
+        int snapOffset = afterSnap != null ? afterSnap.offset : -1;
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
+    }
+
+    @Override
+    public void onOutdent() {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) return;
+
+        swipeGeneration.incrementAndGet();
+        finishVoiceComposingIfActive(ic);
+        clearUndoAndSwipeState();
+        clearOneShotMods();
+        lastSpaceMs = 0L;
+        if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_TAB);
+
+        CharSequence before = null;
+        try {
+            before = ic.getTextBeforeCursor(512, 0);
+        } catch (Throwable ignored) {}
+
+        if (before != null && before.length() > 0) {
+            int len = before.length();
+            int lastNl = -1;
+            for (int i = len - 1; i >= 0; i--) {
+                if (before.charAt(i) == '\n') {
+                    lastNl = i;
+                    break;
+                }
+            }
+            if (lastNl >= 0 || len < 512) {
+                int lineStart = lastNl + 1;
+                int lineBeforeLen = len - lineStart;
+                if (lineBeforeLen > 0) {
+                    int removeCount = 0;
+                    char first = before.charAt(lineStart);
+                    if (first == '\t') {
+                        removeCount = 1;
+                    } else if (first == ' ') {
+                        int maxSpaces = Math.min(4, lineBeforeLen);
+                        while (removeCount < maxSpaces && before.charAt(lineStart + removeCount) == ' ') {
+                            removeCount++;
+                        }
+                    }
+                    if (removeCount > 0) {
+                        if (removeCount == lineBeforeLen) {
+                            if (safeDeleteSurroundingText(ic, removeCount, 0)) {
+                                markSelfEdit(-removeCount);
+                            }
+                        } else {
+                            String rest = before.subSequence(lineStart + removeCount, len).toString();
+                            safeBeginBatchEdit(ic);
+                            try {
+                                if (safeDeleteSurroundingText(ic, lineBeforeLen, 0)) {
+                                    safeCommitText(ic, rest, 1);
+                                }
+                            } finally {
+                                safeEndBatchEdit(ic);
+                            }
+                            markSelfEdit(-removeCount);
+                        }
+                        resetOneShotShift();
+                        TextSnapshot afterSnap = readTextSnapshot(ic, false);
+                        CharSequence afterBefore = afterSnap != null ? afterSnap.before : null;
+                        int snapOffset = afterSnap != null ? afterSnap.offset : -1;
+                        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+                        refreshSuggestionsWithBefore(ic, afterBefore);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Terminal fallback: send Shift+Tab when cursor has no readable leading spaces
+        if (isTerminalField) {
+            sendHardwareKey(ic, KeyEvent.KEYCODE_TAB, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON);
+        }
     }
 
     @Override
     public void onDeleteChar() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_DELETE);
+        deleteChar(ic, true);
+    }
+
+    private void deleteChar(InputConnection ic, boolean useDevModifiers) {
+        swipeGeneration.incrementAndGet();
         lastSpaceMs = 0L;
 
         if (voiceComposingActive) {
@@ -1000,76 +2045,100 @@ public final class RedlineImeService extends InputMethodService
             return;
         }
 
-        if (ctrlActive || altActive) {
+        if (useDevModifiers && (ctrlActive || altActive)) {
             sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, currentMeta());
             clearOneShotMods();
             clearUndoAndSwipeState();
             return;
         }
 
+        if (isTerminalField) {
+            clearUndoAndSwipeState();
+            sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, useDevModifiers ? currentMeta() : 0);
+            return;
+        }
+
+        // Single-IPC snapshot fetches both active selection and up to 48 chars before cursor
+        TextSnapshot snap = readTextSnapshot(ic, true);
+        CharSequence selected = snap != null ? snap.selected : null;
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
+
         // If user has an active selection range, delete the selection cleanly (never trigger undo)
-        CharSequence selected = safeGetSelectedText(ic);
         if (selected != null && selected.length() > 0) {
             clearUndoAndSwipeState();
-            ic.commitText("", 1);
-            updateAutoCaps(false);
-            refreshSuggestions();
+            safeCommitText(ic, "", 1);
+            markSelfEdit(0);
+            updateAutoCapsWithBefore(ic, false, before, snapOffset);
+            refreshSuggestionsWithBefore(ic, before);
+            return;
+        }
+        if (selected == null && currentSelStart >= 0 && currentSelEnd >= 0
+                && currentSelStart != currentSelEnd) {
+            clearUndoAndSwipeState();
+            sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0);
             return;
         }
 
-        // 1-tap Backspace undo of last AI auto-correction (strictly verified against text before cursor!)
-        if (lastAutoFixOriginal != null && lastAutoFixCommittedLen > 0 && !isTerminalField
+        // 1-tap Backspace undo of last AI auto-correction / shortcut (strictly verified!)
+        if (lastAutoFixOriginal != null && lastAutoFixCommittedLen > 0
                 && lastAutoFixCommittedText != null
-                && textBeforeCursorMatches(ic, lastAutoFixCommittedText)) {
+                && endsWithText(before, lastAutoFixCommittedText)) {
             String restore = lastAutoFixOriginal;
             int delLen = lastAutoFixCommittedLen;
+            boolean wasShortcut = lastAutoFixWasShortcut;
             clearUndoAndSwipeState();
 
-            ic.beginBatchEdit();
+            safeBeginBatchEdit(ic);
             try {
-                ic.deleteSurroundingText(delLen, 0);
-                ic.commitText(restore, 1);
+                safeDeleteSurroundingText(ic, delLen, 0);
+                safeCommitText(ic, restore, 1);
             } finally {
-                ic.endBatchEdit();
+                safeEndBatchEdit(ic);
             }
-            if (!isPasswordField && !isTerminalField && !isNoSuggestionsField) {
-                wordEngine.learnWord(restore);
+            markSelfEdit(restore.length() - delLen);
+            if (!wasShortcut && !isPrivateSession() && !isNoSuggestionsField && wordEngine != null) {
                 wordEngine.learnWord(restore);
             }
-            updateAutoCaps(false);
-            refreshSuggestions();
+            CharSequence afterBefore = replaceSuffix(before, delLen, restore, snapOffset);
+            updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+            refreshSuggestionsWithBefore(ic, afterBefore);
             return;
         }
 
-        // 1-tap undo of entire last swiped word (strictly verified against text before cursor!)
-        if (lastSwipedTotalChars > 0 && !isTerminalField
+        // 1-tap undo of entire last swiped word (strictly verified!)
+        if (lastSwipedTotalChars > 0
                 && lastSwipedCommittedText != null
-                && textBeforeCursorMatches(ic, lastSwipedCommittedText)) {
+                && endsWithText(before, lastSwipedCommittedText)) {
             int delLen = lastSwipedTotalChars;
             clearUndoAndSwipeState();
-            ic.deleteSurroundingText(delLen, 0);
-            updateAutoCaps(false);
-            refreshSuggestions();
+            if (!safeDeleteSurroundingText(ic, delLen, 0)) {
+                sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0);
+                return;
+            }
+            markSelfEdit(-delLen);
+            CharSequence afterBefore = replaceSuffix(before, delLen, "", snapOffset);
+            updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+            refreshSuggestionsWithBefore(ic, afterBefore);
             return;
         }
 
         clearUndoAndSwipeState();
 
-        if (isTerminalField) {
-            sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, currentMeta());
-            return;
-        }
-
-        // Delete full grapheme / emoji cluster (surrogate pairs, VS-16, ZWJ sequences) cleanly
-        CharSequence before = safeGetTextBeforeCursor(ic, 16);
+        // Delete full grapheme / emoji cluster (up to 32+ chars lookbehind, parity-aware flags)
         if (before == null || before.length() == 0) {
             sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0);
-        } else {
-            int delLen = computeLastGraphemeLength(before);
-            ic.deleteSurroundingText(delLen, 0);
+            return;
         }
-        updateAutoCaps(false);
-        refreshSuggestions();
+        int delLen = computeLastGraphemeLength(before);
+        if (!safeDeleteSurroundingText(ic, delLen, 0)) {
+            sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0);
+            return;
+        }
+        markSelfEdit(-delLen);
+        CharSequence afterBefore = replaceSuffix(before, delLen, "", snapOffset);
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
     private static int computeLastGraphemeLength(CharSequence text) {
@@ -1077,22 +2146,32 @@ public final class RedlineImeService extends InputMethodService
         if (end <= 0) return 0;
         int idx = end;
 
-        // Step back over one code point, plus any variation selectors / combining marks / skin tones / ZWJ chains
+        // Parity-aware Regional Indicator (country flag) deletion:
+        // even trailing RI run -> delete pair (1 flag); odd run -> delete lone trailing RI
+        int lastCp = Character.codePointBefore(text, idx);
+        if (isRegionalIndicator(lastCp)) {
+            int riCount = 0;
+            int scan = idx;
+            while (scan > 0) {
+                int cp = Character.codePointBefore(text, scan);
+                if (!isRegionalIndicator(cp)) break;
+                riCount++;
+                scan -= Character.charCount(cp);
+            }
+            int toDelete = (riCount >= 2 && (riCount & 1) == 0) ? 2 : 1;
+            for (int i = 0; i < toDelete && idx > 0; i++) {
+                int cp = Character.codePointBefore(text, idx);
+                idx -= Character.charCount(cp);
+            }
+            return Math.max(1, end - idx);
+        }
+
+        // Step back over one base code point plus variation selectors / combining marks / skin tones / tags / ZWJ chains
         while (idx > 0) {
             int cp = Character.codePointBefore(text, idx);
             int charCount = Character.charCount(cp);
             idx -= charCount;
 
-            // Regional indicator pair (country flags)
-            if (isRegionalIndicator(cp) && idx > 0) {
-                int prevCp = Character.codePointBefore(text, idx);
-                if (isRegionalIndicator(prevCp)) {
-                    idx -= Character.charCount(prevCp);
-                }
-                break;
-            }
-
-            // Variation selectors, combining marks, skin-tone modifiers, keycap enclosing mark
             if (isEmojiModifierOrCombining(cp)) {
                 continue;
             }
@@ -1123,6 +2202,7 @@ public final class RedlineImeService extends InputMethodService
     public void onDeleteWord() {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) return;
+        swipeGeneration.incrementAndGet();
         lastSpaceMs = 0L;
         clearVoiceComposing(ic);
         clearUndoAndSwipeState();
@@ -1132,15 +2212,19 @@ public final class RedlineImeService extends InputMethodService
             return;
         }
 
-        CharSequence selected = safeGetSelectedText(ic);
+        TextSnapshot snap = readTextSnapshot(ic, true);
+        CharSequence selected = snap != null ? snap.selected : null;
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
+
         if (selected != null && selected.length() > 0) {
-            ic.commitText("", 1);
-            updateAutoCaps(false);
-            refreshSuggestions();
+            safeCommitText(ic, "", 1);
+            markSelfEdit(0);
+            updateAutoCapsWithBefore(ic, false, before, snapOffset);
+            refreshSuggestionsWithBefore(ic, before);
             return;
         }
 
-        CharSequence before = safeGetTextBeforeCursor(ic, 48);
         if (before == null || before.length() == 0) {
             sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0);
             return;
@@ -1154,23 +2238,151 @@ public final class RedlineImeService extends InputMethodService
         }
         int count = before.length() - i;
         if (count > 0) {
-            ic.deleteSurroundingText(count, 0);
+            if (!safeDeleteSurroundingText(ic, count, 0)) {
+                sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0);
+                return;
+            }
+            markSelfEdit(-count);
         }
-        updateAutoCaps(false);
-        refreshSuggestions();
+        CharSequence afterBefore = replaceSuffix(before, count, "", snapOffset);
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
     @Override
     public void onCursorMove(int delta) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || delta == 0) return;
+        swipeGeneration.incrementAndGet();
         finishVoiceComposingIfActive(ic);
+        if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_SPACE);
         clearUndoAndSwipeState();
         lastSpaceMs = 0L;
         int kc = delta > 0 ? KeyEvent.KEYCODE_DPAD_RIGHT : KeyEvent.KEYCODE_DPAD_LEFT;
         int steps = Math.abs(delta);
-        for (int i = 0; i < steps; i++) {
-            sendHardwareKey(ic, kc, 0);
+        safeBeginBatchEdit(ic);
+        try {
+            for (int i = 0; i < steps; i++) {
+                sendHardwareKey(ic, kc, 0);
+            }
+        } finally {
+            safeEndBatchEdit(ic);
+        }
+    }
+
+    @Override
+    public void onTextEditingAction(RedlineTextEditingPanel.Action action, boolean selecting) {
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null || action == null || action == RedlineTextEditingPanel.Action.BACK) return;
+        if (soundEngine != null) {
+            boolean delTone = (action == RedlineTextEditingPanel.Action.DELETE
+                    || action == RedlineTextEditingPanel.Action.CUT);
+            soundEngine.playKey(delTone ? KeySpec.CODE_DELETE : KeySpec.CODE_LEFT);
+        }
+        if (action == RedlineTextEditingPanel.Action.SELECT) return;
+
+        swipeGeneration.incrementAndGet();
+        finishVoiceComposingIfActive(ic);
+        clearUndoAndSwipeState();
+        pendingSelfEditCount = 0;
+        predictedCursor = -1;
+        lastSpaceMs = 0L;
+
+        if (action == RedlineTextEditingPanel.Action.DELETE) {
+            deleteChar(ic, false);
+            return;
+        }
+        if (action == RedlineTextEditingPanel.Action.COPY || action == RedlineTextEditingPanel.Action.CUT) {
+            if (isPasswordField) return;
+            int ctxAction = action.contextAction != 0
+                    ? action.contextAction
+                    : (action == RedlineTextEditingPanel.Action.CUT ? android.R.id.cut : android.R.id.copy);
+            safePerformContextMenuAction(ic, ctxAction);
+            if (action == RedlineTextEditingPanel.Action.CUT) {
+                updateAutoCaps(false);
+                refreshSuggestions();
+            }
+            return;
+        }
+        if (action == RedlineTextEditingPanel.Action.UNDO) {
+            int ctxAction = action.contextAction != 0 ? action.contextAction : android.R.id.undo;
+            if (!safePerformContextMenuAction(ic, ctxAction)) {
+                sendHardwareKey(ic, KeyEvent.KEYCODE_Z, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+            }
+            updateAutoCaps(false);
+            refreshSuggestions();
+            return;
+        }
+        if (action == RedlineTextEditingPanel.Action.REDO) {
+            int ctxAction = action.contextAction != 0 ? action.contextAction : android.R.id.redo;
+            if (!safePerformContextMenuAction(ic, ctxAction)) {
+                sendHardwareKey(ic, KeyEvent.KEYCODE_Z,
+                        KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON
+                                | KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON);
+            }
+            updateAutoCaps(false);
+            refreshSuggestions();
+            return;
+        }
+        if (action.contextAction != 0) {
+            boolean handled = safePerformContextMenuAction(ic, action.contextAction);
+            if (!handled && action == RedlineTextEditingPanel.Action.PASTE) {
+                pasteSystemText(ic);
+            }
+            if (action == RedlineTextEditingPanel.Action.PASTE) {
+                updateAutoCaps(false);
+                refreshSuggestions();
+            }
+        } else {
+            sendEditingNavigation(ic, action, selecting);
+        }
+    }
+
+    private void pasteSystemText(InputConnection ic) {
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        if (clipboard == null) return;
+        try {
+            ClipData clip = clipboard.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return;
+            CharSequence text = clip.getItemAt(0).getText();
+            if (!TextUtils.isEmpty(text)) safeCommitText(ic, text, 1);
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static void sendEditingNavigation(InputConnection ic,
+                                              RedlineTextEditingPanel.Action action, boolean selecting) {
+        int kc = action.keyCode;
+        int meta = action.cursorModifiers(selecting);
+        if (kc == KeyEvent.KEYCODE_UNKNOWN) {
+            if (action == RedlineTextEditingPanel.Action.WORD_LEFT) {
+                kc = KeyEvent.KEYCODE_DPAD_LEFT;
+                meta |= KeyEvent.META_CTRL_ON | (selecting ? KeyEvent.META_SHIFT_ON : 0);
+            } else if (action == RedlineTextEditingPanel.Action.WORD_RIGHT) {
+                kc = KeyEvent.KEYCODE_DPAD_RIGHT;
+                meta |= KeyEvent.META_CTRL_ON | (selecting ? KeyEvent.META_SHIFT_ON : 0);
+            } else {
+                return;
+            }
+        }
+        if ((meta & KeyEvent.META_CTRL_ON) != 0) {
+            meta |= KeyEvent.META_CTRL_LEFT_ON;
+        }
+        if (!selecting) {
+            sendHardwareKey(ic, kc, meta);
+            return;
+        }
+
+        // Android text widgets track the Shift key itself in their selection state.
+        long downTime = SystemClock.uptimeMillis();
+        try {
+            ic.sendKeyEvent(softKeyEvent(downTime, KeyEvent.ACTION_DOWN,
+                    KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.META_SHIFT_ON | KeyEvent.META_SHIFT_LEFT_ON));
+            sendHardwareKey(ic, kc, meta | KeyEvent.META_SHIFT_LEFT_ON);
+        } catch (RuntimeException ignored) {
+        } finally {
+            try {
+                ic.sendKeyEvent(softKeyEvent(downTime, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_SHIFT_LEFT, 0));
+            } catch (RuntimeException ignored) {}
         }
     }
 
@@ -1179,31 +2391,37 @@ public final class RedlineImeService extends InputMethodService
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || word == null || word.isEmpty()) return;
 
+        swipeGeneration.incrementAndGet();
         finishVoiceComposingIfActive(ic);
+        if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_SPACE);
 
         boolean allowAutoSpace = !isPasswordField && !isUrlOrEmail && !isTerminalField;
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
 
         // Swapping a freshly swiped word with an alternate candidate (strictly verified!)
         if (lastSwipedTotalChars > 0 && lastSwipedCommittedText != null
-                && textBeforeCursorMatches(ic, lastSwipedCommittedText)) {
+                && endsWithText(before, lastSwipedCommittedText)) {
             int delLen = lastSwipedTotalChars;
             boolean hadLead = lastSwipedHadLeadingSpace;
             int snapShift = lastSwipedShiftState;
             String replacement = (hadLead ? " " : "") + applyShiftCase(word, snapShift) + (allowAutoSpace ? " " : "");
 
-            ic.beginBatchEdit();
+            safeBeginBatchEdit(ic);
             try {
-                ic.deleteSurroundingText(delLen, 0);
-                ic.commitText(replacement, 1);
+                safeDeleteSurroundingText(ic, delLen, 0);
+                safeCommitText(ic, replacement, 1);
             } finally {
-                ic.endBatchEdit();
+                safeEndBatchEdit(ic);
             }
+            markSelfEdit(replacement.length() - delLen);
 
             lastSwipedTotalChars = replacement.length();
             lastSwipedCommittedText = replacement;
             lastAutoTrailingSpace = allowAutoSpace;
             undoCommitUptimeMs = SystemClock.uptimeMillis();
-            if (!isPasswordField && !isTerminalField && !isNoSuggestionsField) {
+            if (!isPrivateSession() && !isTerminalField && !isNoSuggestionsField && wordEngine != null) {
                 wordEngine.learnWord(word);
                 lastCommittedWord = word;
             }
@@ -1211,25 +2429,26 @@ public final class RedlineImeService extends InputMethodService
         }
 
         clearUndoAndSwipeState();
-        String cur = getCurrentWordBeforeCursor(ic);
-        boolean needLeadSpace = allowAutoSpace && cur.isEmpty() && shouldInsertLeadingSpace(ic);
+        String cur = extractCurrentWord(before);
+        boolean needLeadSpace = allowAutoSpace && cur.isEmpty() && shouldInsertLeadingSpaceFrom(before);
         String toCommit = (needLeadSpace ? " " : "") + word + (allowAutoSpace ? " " : "");
 
-        ic.beginBatchEdit();
+        safeBeginBatchEdit(ic);
         try {
             if (!cur.isEmpty()) {
-                ic.deleteSurroundingText(cur.length(), 0);
+                safeDeleteSurroundingText(ic, cur.length(), 0);
             }
-            ic.commitText(toCommit, 1);
+            safeCommitText(ic, toCommit, 1);
         } finally {
-            ic.endBatchEdit();
+            safeEndBatchEdit(ic);
         }
+        markSelfEdit(toCommit.length() - cur.length());
 
         lastAutoTrailingSpace = allowAutoSpace;
         undoCommitUptimeMs = SystemClock.uptimeMillis();
         lastSpaceMs = 0L;
 
-        if (!isPasswordField && !isTerminalField && !isNoSuggestionsField) {
+        if (!isPrivateSession() && !isTerminalField && !isNoSuggestionsField && wordEngine != null) {
             wordEngine.learnWord(word);
             if (!lastCommittedWord.isEmpty()) {
                 wordEngine.learnBigram(lastCommittedWord, word);
@@ -1237,8 +2456,9 @@ public final class RedlineImeService extends InputMethodService
             lastCommittedWord = word;
         }
         resetOneShotShift();
-        updateAutoCaps(false);
-        refreshSuggestions();
+        CharSequence afterBefore = replaceSuffix(before, cur.length(), toCommit, snapOffset);
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
     @Override
@@ -1287,25 +2507,28 @@ public final class RedlineImeService extends InputMethodService
     @Override
     public void onSwitchIme() {
         try {
+            if (Build.VERSION.SDK_INT >= 28 && shouldOfferSwitchingToNextInputMethod()) {
+                if (switchToNextInputMethod(false)) {
+                    return;
+                }
+            }
             InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
             if (imm != null) imm.showInputMethodPicker();
         } catch (Throwable ignored) {}
     }
 
+    @SuppressWarnings("deprecation")
     @Override
     public void onHaptic(boolean light) {
-        if (prefs == null || vibrator == null) return;
-        int ms = prefs.getHapticMs();
-        if (ms <= 0) return;
+        if (!vibratorPresent || vibrator == null || cachedHapticMs <= 0) return;
         try {
-            if (!vibrator.hasVibrator()) return;
-            int dur = light ? Math.max(4, (int) (ms * 0.7f)) : ms;
             if (Build.VERSION.SDK_INT >= 26) {
-                int amp = vibrator.hasAmplitudeControl()
-                        ? (light ? 95 : 175)
-                        : VibrationEffect.DEFAULT_AMPLITUDE;
-                vibrator.vibrate(VibrationEffect.createOneShot(dur, amp));
+                VibrationEffect fx = light ? cachedLightEffect : cachedStrongEffect;
+                if (fx != null) {
+                    vibrator.vibrate(fx);
+                }
             } else {
+                int dur = light ? Math.max(4, (int) (cachedHapticMs * 0.7f)) : cachedHapticMs;
                 vibrator.vibrate(dur);
             }
         } catch (Throwable ignored) {}
@@ -1336,35 +2559,51 @@ public final class RedlineImeService extends InputMethodService
         return prefs != null ? prefs.getSnippets() : Collections.emptyList();
     }
 
-    private void maybeAutoCorrectCurrentWord(InputConnection ic, String trailingStr) {
+    // ===================== AUTOCORRECT, SPACE, SHORTCUTS & ENTER =====================
+
+    private AutoCorrectResult maybeAutoCorrectCurrentWord(InputConnection ic, String trailingStr,
+                                                          CharSequence before) {
         lastAutoFixOriginal = null;
         lastAutoFixCommittedLen = 0;
         lastAutoFixCommittedText = null;
-        if (prefs == null || !prefs.isAutoCorrectEnabled()
+        lastAutoFixWasShortcut = false;
+        if (prefs == null || wordEngine == null || !cachedAutoCorrectEnabled
                 || isPasswordField || isTerminalField || isUrlOrEmail || isNoSuggestionsField) {
-            return;
+            return new AutoCorrectResult(0, before);
         }
-        String typed = getCurrentWordBeforeCursor(ic);
-        if (typed.isEmpty()) return;
-        String fixed = wordEngine.autoCorrect(typed);
+        CharSequence srcBefore = before != null ? before : safeGetTextBeforeCursor(ic, 32);
+        String typed = extractCurrentWord(srcBefore);
+        if (typed.isEmpty()) return new AutoCorrectResult(0, srcBefore);
+
+        boolean priv = isPrivateSession();
+        String prevCtx = priv ? "" : lastCommittedWord;
+        String fixed = wordEngine.autoCorrect(typed, prevCtx);
         if (fixed != null && !fixed.equals(typed)) {
-            ic.deleteSurroundingText(typed.length(), 0);
-            ic.commitText(fixed, 1);
+            safeDeleteSurroundingText(ic, typed.length(), 0);
+            safeCommitText(ic, fixed, 1);
             String trail = trailingStr != null ? trailingStr : "";
             lastAutoFixOriginal = typed;
             lastAutoFixCommittedText = fixed + trail;
             lastAutoFixCommittedLen = lastAutoFixCommittedText.length();
+            lastAutoFixWasShortcut = false;
             undoCommitUptimeMs = SystemClock.uptimeMillis();
-            if (!lastCommittedWord.isEmpty()) {
-                wordEngine.learnBigram(lastCommittedWord, fixed);
+            if (!priv) {
+                if (!lastCommittedWord.isEmpty()) {
+                    wordEngine.learnBigram(lastCommittedWord, fixed);
+                }
+                lastCommittedWord = fixed;
             }
-            lastCommittedWord = fixed;
+            CharSequence updatedBefore = replaceSuffix(srcBefore, typed.length(), fixed, -1);
+            return new AutoCorrectResult(fixed.length() - typed.length(), updatedBefore);
         } else {
-            if (typed.length() >= 2) wordEngine.learnWord(typed);
-            if (!lastCommittedWord.isEmpty()) {
-                wordEngine.learnBigram(lastCommittedWord, typed);
+            if (!priv) {
+                if (typed.length() >= 2) wordEngine.learnWord(typed);
+                if (!lastCommittedWord.isEmpty()) {
+                    wordEngine.learnBigram(lastCommittedWord, typed);
+                }
+                lastCommittedWord = typed;
             }
-            lastCommittedWord = typed;
+            return new AutoCorrectResult(0, srcBefore);
         }
     }
 
@@ -1372,55 +2611,61 @@ public final class RedlineImeService extends InputMethodService
         long now = SystemClock.uptimeMillis();
         lastAutoTrailingSpace = false;
 
-        if (prefs.isDoubleSpaceDotEnabled() && !isTerminalField && !isUrlOrEmail && !isPasswordField
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        CharSequence before = snap != null ? snap.before : null;
+        int snapOffset = snap != null ? snap.offset : -1;
+
+        if (cachedDoubleSpaceDotEnabled && !isTerminalField && !isUrlOrEmail && !isPasswordField
                 && lastSpaceMs > 0L && (now - lastSpaceMs) < 380L) {
-            CharSequence before = safeGetTextBeforeCursor(ic, 3);
             if (before != null && before.length() >= 2
                     && before.charAt(before.length() - 1) == ' ') {
                 char prev = before.charAt(before.length() - 2);
                 if (Character.isLetterOrDigit(prev) || prev == ')' || prev == ']' || prev == '"') {
-                    ic.beginBatchEdit();
+                    safeBeginBatchEdit(ic);
                     try {
-                        ic.deleteSurroundingText(1, 0);
-                        ic.commitText(". ", 1);
+                        safeDeleteSurroundingText(ic, 1, 0);
+                        safeCommitText(ic, ". ", 1);
                     } finally {
-                        ic.endBatchEdit();
+                        safeEndBatchEdit(ic);
                     }
+                    markSelfEdit(1);
                     clearUndoAndSwipeState();
                     lastSpaceMs = 0L;
-                    updateAutoCaps(false);
-                    refreshSuggestions();
+                    CharSequence afterBefore = replaceSuffix(before, 1, ". ", snapOffset);
+                    updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+                    refreshSuggestionsWithBefore(ic, afterBefore);
                     return;
                 }
             }
         }
 
-        if (tryExpandShortcut(ic)) {
+        CharSequence shortcutAfter = tryExpandShortcut(ic, before, snapOffset);
+        if (shortcutAfter != null) {
             lastSpaceMs = 0L;
-            updateAutoCaps(false);
-            refreshSuggestions();
+            updateAutoCapsWithBefore(ic, false, shortcutAfter, snapOffset);
+            refreshSuggestionsWithBefore(ic, shortcutAfter);
             return;
         }
 
-        ic.beginBatchEdit();
+        AutoCorrectResult ac;
+        safeBeginBatchEdit(ic);
         try {
-            maybeAutoCorrectCurrentWord(ic, " ");
-            ic.commitText(" ", 1);
+            ac = maybeAutoCorrectCurrentWord(ic, " ", before);
+            safeCommitText(ic, " ", 1);
         } finally {
-            ic.endBatchEdit();
+            safeEndBatchEdit(ic);
         }
+        markSelfEdit(ac.deltaChars + 1);
         lastSpaceMs = now;
-        updateAutoCaps(false);
-        refreshSuggestions();
+        CharSequence afterBefore = replaceSuffix(ac.beforeAfterFix, 0, " ", snapOffset);
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
-    // ◈ Text shortcuts (";key text" snippets). Cached; rebuilt when snippets change.
-    private java.util.Map<String, String> shortcutCache = null;
-
-    private java.util.Map<String, String> shortcuts() {
-        java.util.Map<String, String> m = shortcutCache;
+    private Map<String, String> shortcuts() {
+        Map<String, String> m = shortcutCache;
         if (m == null) {
-            m = new java.util.HashMap<>();
+            m = new HashMap<>();
             if (prefs != null) {
                 for (String s : prefs.getSnippets()) {
                     String k = RedlinePrefs.snippetTrigger(s);
@@ -1432,34 +2677,36 @@ public final class RedlineImeService extends InputMethodService
         return m;
     }
 
-    /** ";key" right before the cursor + Space → the shortcut's text. ⌫ right after restores ";key". */
-    private boolean tryExpandShortcut(InputConnection ic) {
-        if (isTerminalField || isPasswordField || isUrlOrEmail) return false;
-        java.util.Map<String, String> map = shortcuts();
-        if (map.isEmpty()) return false;
-        CharSequence before = safeGetTextBeforeCursor(ic, 20);
-        if (before == null || before.length() < 2) return false;
+    /** ";key" right before the cursor + Space -> the shortcut's text. Backspace right after restores ";key". */
+    private CharSequence tryExpandShortcut(InputConnection ic, CharSequence before, int snapOffset) {
+        if (isTerminalField || isPasswordField || isUrlOrEmail) return null;
+        Map<String, String> map = shortcuts();
+        if (map.isEmpty()) return null;
+        if (before == null || before.length() < 2) return null;
         int i = before.length();
         while (i > 0 && !Character.isWhitespace(before.charAt(i - 1))) i--;
         String token = before.subSequence(i, before.length()).toString();
-        if (token.length() < 2 || token.charAt(0) != ';') return false;
+        if (token.length() < 2 || token.charAt(0) != ';') return null;
         String body = map.get(token.substring(1).toLowerCase(Locale.US));
-        if (body == null) return false;
+        if (body == null || body.isEmpty()) return null;
         char last = body.charAt(body.length() - 1);
         String insert = (Character.isWhitespace(last) || last == ':' || last == '/') ? body : body + " ";
-        ic.beginBatchEdit();
+        safeBeginBatchEdit(ic);
         try {
-            ic.deleteSurroundingText(token.length(), 0);
-            ic.commitText(insert, 1);
+            safeDeleteSurroundingText(ic, token.length(), 0);
+            safeCommitText(ic, insert, 1);
         } finally {
-            ic.endBatchEdit();
+            safeEndBatchEdit(ic);
         }
+        markSelfEdit(insert.length() - token.length());
         clearUndoAndSwipeState();
         lastAutoFixOriginal = token;
         lastAutoFixCommittedText = insert;
         lastAutoFixCommittedLen = insert.length();
+        lastAutoFixWasShortcut = true;
         undoCommitUptimeMs = SystemClock.uptimeMillis();
-        return true;
+        CharSequence after = replaceSuffix(before, token.length(), insert, snapOffset);
+        return after != null ? after : insert;
     }
 
     private void handleEnter(InputConnection ic) {
@@ -1476,13 +2723,20 @@ public final class RedlineImeService extends InputMethodService
         }
 
         if (imeActionId != EditorInfo.IME_ACTION_NONE && !isTerminalField) {
-            try {
-                ic.finishComposingText();
-            } catch (Throwable ignored) {}
-            boolean handled = false;
-            try {
-                handled = ic.performEditorAction(imeActionId);
-            } catch (Throwable ignored) {}
+            if (imeActionId == EditorInfo.IME_ACTION_SEND
+                    || imeActionId == EditorInfo.IME_ACTION_SEARCH
+                    || imeActionId == EditorInfo.IME_ACTION_GO
+                    || imeActionId == EditorInfo.IME_ACTION_DONE) {
+                TextSnapshot snap = readTextSnapshot(ic, false);
+                safeBeginBatchEdit(ic);
+                try {
+                    maybeAutoCorrectCurrentWord(ic, "", snap != null ? snap.before : null);
+                } finally {
+                    safeEndBatchEdit(ic);
+                }
+            }
+            safeFinishComposingText(ic);
+            boolean handled = safePerformEditorAction(ic, imeActionId);
             if (!handled) {
                 if (imeActionId == EditorInfo.IME_ACTION_DONE) {
                     requestHideSelf(0);
@@ -1494,18 +2748,33 @@ public final class RedlineImeService extends InputMethodService
         } else if (isTerminalField) {
             sendHardwareKey(ic, KeyEvent.KEYCODE_ENTER, currentMeta());
         } else if (isMultiLine) {
-            ic.commitText("\n", 1);
+            safeCommitText(ic, "\n", 1);
+            markSelfEdit(1);
         } else {
             sendHardwareKey(ic, KeyEvent.KEYCODE_ENTER, 0);
         }
 
         clearOneShotMods();
         resetOneShotShift();
-        updateAutoCaps(false);
-        refreshSuggestions();
+        TextSnapshot afterSnap = readTextSnapshot(ic, false);
+        CharSequence afterBefore = afterSnap != null ? afterSnap.before : null;
+        int snapOffset = afterSnap != null ? afterSnap.offset : -1;
+        updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
+        refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
+    // ===================== AUTO-CAPS & SUGGESTIONS =====================
+
     private void updateAutoCaps(boolean forceReset) {
+        InputConnection ic = getCurrentInputConnection();
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        updateAutoCapsWithBefore(ic, forceReset,
+                snap != null ? snap.before : null,
+                snap != null ? snap.offset : -1);
+    }
+
+    private void updateAutoCapsWithBefore(InputConnection ic, boolean forceReset,
+                                          CharSequence before, int snapOffset) {
         if (keyboardView == null || prefs == null) return;
         if (shiftState == RedlineKeyboardView.SHIFT_LOCK) return;
 
@@ -1514,7 +2783,7 @@ public final class RedlineImeService extends InputMethodService
             return;
         }
 
-        if (!prefs.isAutoCapsEnabled() || isPasswordField || isTerminalField || isUrlOrEmail || isNoSuggestionsField) {
+        if (!cachedAutoCapsEnabled || isPasswordField || isTerminalField || isUrlOrEmail || isNoSuggestionsField) {
             if (forceReset || shiftFromAutoCaps) {
                 shiftState = RedlineKeyboardView.SHIFT_OFF;
                 shiftFromAutoCaps = false;
@@ -1523,7 +2792,7 @@ public final class RedlineImeService extends InputMethodService
             return;
         }
 
-        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) ic = getCurrentInputConnection();
         EditorInfo ei = getCurrentInputEditorInfo();
         if (ic == null || ei == null) return;
 
@@ -1534,22 +2803,24 @@ public final class RedlineImeService extends InputMethodService
             capModes = TextUtils.CAP_MODE_SENTENCES;
         }
 
-        int caps = 0;
-        try {
-            caps = ic.getCursorCapsMode(capModes);
-        } catch (Throwable ignored) {}
+        // Fast skip: mid-word after a letter/digit never triggers WORD or SENTENCE auto-caps
+        boolean midWordFastSkip = (capModes & TextUtils.CAP_MODE_CHARACTERS) == 0
+                && before != null && before.length() > 0
+                && Character.isLetterOrDigit(before.charAt(before.length() - 1));
+
+        int caps = midWordFastSkip ? 0 : safeGetCursorCapsMode(ic, capModes);
 
         // Fallback for WebViews / custom EditTexts where getCursorCapsMode returns 0 at sentence boundaries
-        if (caps == 0 && (capModes & TextUtils.CAP_MODE_SENTENCES) != 0) {
-            CharSequence before = safeGetTextBeforeCursor(ic, 4);
-            if (before != null) {
-                int len = before.length();
-                if (len == 0 && currentSelStart == 0) {
+        if (caps == 0 && !midWordFastSkip && (capModes & TextUtils.CAP_MODE_SENTENCES) != 0) {
+            CharSequence checkBefore = before != null ? before : safeGetTextBeforeCursor(ic, 4);
+            if (checkBefore != null) {
+                int len = checkBefore.length();
+                if (len == 0 && (snapOffset == 0 || currentSelStart == 0)) {
                     caps = TextUtils.CAP_MODE_SENTENCES;
-                } else if (len >= 1 && before.charAt(len - 1) == '\n') {
+                } else if (len >= 1 && checkBefore.charAt(len - 1) == '\n') {
                     caps = TextUtils.CAP_MODE_SENTENCES;
-                } else if (len >= 2 && before.charAt(len - 1) == ' ') {
-                    char prev = before.charAt(len - 2);
+                } else if (len >= 2 && checkBefore.charAt(len - 1) == ' ') {
+                    char prev = checkBefore.charAt(len - 2);
                     if (prev == '.' || prev == '!' || prev == '?') {
                         caps = TextUtils.CAP_MODE_SENTENCES;
                     }
@@ -1569,35 +2840,59 @@ public final class RedlineImeService extends InputMethodService
 
     private void refreshSuggestions() {
         if (keyboardView == null || prefs == null) return;
-        if (isPasswordField || !prefs.isSuggestionsEnabled()) {
+        if (isPasswordField || !cachedSuggestionsEnabled) {
             keyboardView.setSuggestions(Collections.emptyList(), null);
             return;
         }
         if (isNoSuggestionsField) {
-            keyboardView.setSuggestions(Collections.emptyList(),
-                    clipboardStore != null ? clipboardStore.getLatestText() : null);
+            String quickClip = (!isPrivateSession() && clipboardStore != null)
+                    ? clipboardStore.getLatestText() : null;
+            keyboardView.setSuggestions(Collections.emptyList(), quickClip);
             return;
         }
         InputConnection ic = getCurrentInputConnection();
-        String word = ic != null ? getCurrentWordBeforeCursor(ic) : "";
+        TextSnapshot snap = readTextSnapshot(ic, false);
+        refreshSuggestionsWithBefore(ic, snap != null ? snap.before : null);
+    }
+
+    private void refreshSuggestionsWithBefore(InputConnection ic, CharSequence before) {
+        if (keyboardView == null || prefs == null) return;
+        if (isPasswordField || !cachedSuggestionsEnabled) {
+            keyboardView.setSuggestions(Collections.emptyList(), null);
+            return;
+        }
+        boolean priv = isPrivateSession();
+        String quickClip = (!priv && clipboardStore != null) ? clipboardStore.getLatestText() : null;
+        if (isNoSuggestionsField || wordEngine == null) {
+            keyboardView.setSuggestions(Collections.emptyList(), quickClip);
+            return;
+        }
+
+        CharSequence srcBefore = before;
+        if (srcBefore == null && ic != null) {
+            TextSnapshot snap = readTextSnapshot(ic, false);
+            srcBefore = snap != null ? snap.before : null;
+        }
+
+        String word = extractCurrentWord(srcBefore);
         if (word.length() >= 1) {
-            List<String> list = wordEngine.suggest(word,
-                    prefs.isAutoCorrectEnabled() && !isTerminalField && !isUrlOrEmail);
+            String prevCtx = priv ? "" : lastCommittedWord;
+            List<String> list = wordEngine.suggest(
+                    word,
+                    prevCtx,
+                    cachedAutoCorrectEnabled && !isTerminalField && !isUrlOrEmail);
             keyboardView.setSuggestions(list, null);
-        } else if (prefs.isNextWordEnabled() && !isTerminalField && !isUrlOrEmail) {
-            String prev = getPreviousCompletedWord(ic);
+        } else if (cachedNextWordEnabled && !isTerminalField && !isUrlOrEmail) {
+            String prev = extractPreviousCompletedWord(srcBefore);
             boolean cap = (shiftState != RedlineKeyboardView.SHIFT_OFF);
             List<String> nexts = wordEngine.predictNextWords(prev, cap);
             keyboardView.setSuggestions(nexts, null);
         } else {
-            keyboardView.setSuggestions(Collections.emptyList(),
-                    clipboardStore != null ? clipboardStore.getLatestText() : null);
+            keyboardView.setSuggestions(Collections.emptyList(), quickClip);
         }
     }
 
-    private String getPreviousCompletedWord(InputConnection ic) {
-        if (ic == null) return "";
-        CharSequence before = safeGetTextBeforeCursor(ic, 40);
+    private static String extractPreviousCompletedWord(CharSequence before) {
         if (before == null || before.length() == 0) return "";
         int end = before.length();
         while (end > 0 && Character.isWhitespace(before.charAt(end - 1))) end--;
@@ -1613,8 +2908,7 @@ public final class RedlineImeService extends InputMethodService
         return before.subSequence(start, end).toString();
     }
 
-    private String getCurrentWordBeforeCursor(InputConnection ic) {
-        CharSequence before = safeGetTextBeforeCursor(ic, 32);
+    private static String extractCurrentWord(CharSequence before) {
         if (before == null || before.length() == 0) return "";
         int i = before.length();
         while (i > 0) {
@@ -1625,11 +2919,74 @@ public final class RedlineImeService extends InputMethodService
         return before.subSequence(i, before.length()).toString();
     }
 
+    private static boolean endsWithText(CharSequence before, String expected) {
+        if (before == null || expected == null || expected.isEmpty()) return false;
+        int bLen = before.length();
+        int eLen = expected.length();
+        if (bLen < eLen) return false;
+        for (int i = 0; i < eLen; i++) {
+            if (before.charAt(bLen - eLen + i) != expected.charAt(i)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static CharSequence replaceSuffix(CharSequence before, int removeLen,
+                                              String append, int snapOffset) {
+        if (before == null) return null;
+        int len = before.length();
+        int keep = Math.max(0, len - Math.max(0, removeLen));
+        boolean emptyAppend = (append == null || append.isEmpty());
+        if (keep == 0 && emptyAppend && snapOffset != 0) {
+            return null;
+        }
+        StringBuilder sb = new StringBuilder(keep + (emptyAppend ? 0 : append.length()));
+        if (keep > 0) sb.append(before, 0, keep);
+        if (!emptyAppend) sb.append(append);
+        return sb;
+    }
+
+    // ===================== SINGLE-IPC SURROUNDING TEXT & SAFE IPC HELPERS =====================
+
+    private static final class Api31Helper {
+        static TextSnapshot getSurrounding(InputConnection ic) {
+            try {
+                SurroundingText st = ic.getSurroundingText(
+                        SURROUNDING_BEFORE_CHARS, SURROUNDING_AFTER_CHARS, 0);
+                if (st != null) {
+                    CharSequence full = st.getText();
+                    int selStart = st.getSelectionStart();
+                    int selEnd = st.getSelectionEnd();
+                    if (full != null && selStart >= 0 && selEnd >= 0) {
+                        int lo = Math.max(0, Math.min(full.length(), Math.min(selStart, selEnd)));
+                        int hi = Math.max(lo, Math.min(full.length(), Math.max(selStart, selEnd)));
+                        CharSequence before = full.subSequence(0, lo);
+                        CharSequence selected = (hi > lo) ? full.subSequence(lo, hi) : "";
+                        return new TextSnapshot(before, selected, st.getOffset());
+                    }
+                }
+            } catch (RuntimeException ignored) {}
+            return null;
+        }
+    }
+
+    private static TextSnapshot readTextSnapshot(InputConnection ic, boolean needSelected) {
+        if (ic == null) return null;
+        if (Build.VERSION.SDK_INT >= 31) {
+            TextSnapshot st = Api31Helper.getSurrounding(ic);
+            if (st != null) return st;
+        }
+        CharSequence before = safeGetTextBeforeCursor(ic, SURROUNDING_BEFORE_CHARS);
+        CharSequence selected = needSelected ? safeGetSelectedText(ic) : null;
+        return new TextSnapshot(before, selected, -1);
+    }
+
     private static CharSequence safeGetTextBeforeCursor(InputConnection ic, int n) {
         if (ic == null || n <= 0) return null;
         try {
             return ic.getTextBeforeCursor(n, 0);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return null;
         }
     }
@@ -1638,17 +2995,89 @@ public final class RedlineImeService extends InputMethodService
         if (ic == null) return null;
         try {
             return ic.getSelectedText(0);
-        } catch (Throwable ignored) {
+        } catch (RuntimeException ignored) {
             return null;
         }
     }
 
-    private static boolean textBeforeCursorMatches(InputConnection ic, String expected) {
-        if (ic == null || expected == null || expected.isEmpty()) return false;
-        CharSequence before = safeGetTextBeforeCursor(ic, expected.length());
-        return before != null && before.length() == expected.length()
-                && expected.contentEquals(before);
+    private static boolean safeBeginBatchEdit(InputConnection ic) {
+        if (ic == null) return false;
+        try {
+            return ic.beginBatchEdit();
+        } catch (RuntimeException ignored) {
+            return false;
+        }
     }
+
+    private static void safeEndBatchEdit(InputConnection ic) {
+        if (ic == null) return;
+        try {
+            ic.endBatchEdit();
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static boolean safeCommitText(InputConnection ic, CharSequence text, int newCursorPosition) {
+        if (ic == null || text == null) return false;
+        try {
+            return ic.commitText(text, newCursorPosition);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean safeDeleteSurroundingText(InputConnection ic, int beforeLength, int afterLength) {
+        if (ic == null) return false;
+        try {
+            return ic.deleteSurroundingText(beforeLength, afterLength);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean safeSetComposingText(InputConnection ic, CharSequence text, int newCursorPosition) {
+        if (ic == null || text == null) return false;
+        try {
+            return ic.setComposingText(text, newCursorPosition);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static void safeFinishComposingText(InputConnection ic) {
+        if (ic == null) return;
+        try {
+            ic.finishComposingText();
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static boolean safePerformContextMenuAction(InputConnection ic, int id) {
+        if (ic == null || id == 0) return false;
+        try {
+            return ic.performContextMenuAction(id);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean safePerformEditorAction(InputConnection ic, int actionCode) {
+        if (ic == null) return false;
+        try {
+            return ic.performEditorAction(actionCode);
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+    }
+
+    private static int safeGetCursorCapsMode(InputConnection ic, int reqModes) {
+        if (ic == null) return 0;
+        try {
+            return ic.getCursorCapsMode(reqModes);
+        } catch (RuntimeException ignored) {
+            return 0;
+        }
+    }
+
+    // ===================== MODIFIERS & HARDWARE KEYS =====================
 
     private int currentMeta() {
         int meta = 0;
@@ -1677,15 +3106,16 @@ public final class RedlineImeService extends InputMethodService
         if (ic == null || keyCode == KeyEvent.KEYCODE_UNKNOWN) return;
         int normMeta = KeyEvent.normalizeMetaState(metaState);
         long downTime = SystemClock.uptimeMillis();
-        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
         try {
-            ic.sendKeyEvent(new KeyEvent(
-                    downTime, downTime, KeyEvent.ACTION_DOWN, keyCode, 0, normMeta,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD));
-            ic.sendKeyEvent(new KeyEvent(
-                    downTime, downTime, KeyEvent.ACTION_UP, keyCode, 0, normMeta,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD));
-        } catch (Throwable ignored) {}
+            ic.sendKeyEvent(softKeyEvent(downTime, KeyEvent.ACTION_DOWN, keyCode, normMeta));
+            ic.sendKeyEvent(softKeyEvent(downTime, KeyEvent.ACTION_UP, keyCode, normMeta));
+        } catch (RuntimeException ignored) {}
+    }
+
+    private static KeyEvent softKeyEvent(long downTime, int action, int keyCode, int meta) {
+        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE;
+        return new KeyEvent(downTime, SystemClock.uptimeMillis(), action, keyCode, 0, meta,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags, InputDevice.SOURCE_KEYBOARD);
     }
 
     private boolean sendModifiedChar(InputConnection ic, int code) {

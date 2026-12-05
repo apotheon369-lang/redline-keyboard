@@ -1,18 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="RedlineAppTheme" parent="android:Theme.DeviceDefault.NoActionBar">
-        <item name="android:windowBackground">#050507</item>
-        <item name="android:statusBarColor">#050507</item>
-        <item name="android:navigationBarColor">#050507</item>
+    <style name="RedlineAppTheme" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#060002</item>
+        <item name="android:statusBarColor">#060002</item>
+        <item name="android:navigationBarColor">#060002</item>
         <item name="android:windowDrawsSystemBarBackgrounds">true</item>
         <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
         <item name="android:forceDarkAllowed">false</item>
-        <item name="android:colorAccent">#EB183C</item>
-        <item name="android:colorPrimary">#EB183C</item>
-        <item name="android:colorPrimaryDark">#050507</item>
-        <item name="android:textColorPrimary">#F2F2F7</item>
-        <item name="android:textColorSecondary">#9EA3B8</item>
-        <item name="android:textColorHint">#8E93AB</item>
+        <item name="android:colorAccent">#FF2A44</item>
+        <item name="android:colorPrimary">#FF2A44</item>
+        <item name="android:colorPrimaryDark">#060002</item>
+        <item name="android:textColorPrimary">#FFE8EC</item>
+        <item name="android:textColorSecondary">#C99BA6</item>
+        <item name="android:textColorHint">#9A6E7A</item>
+        <item name="android:alertDialogTheme">@style/RedlineAlertDialogTheme</item>
+        <item name="android:dialogTheme">@style/RedlineAlertDialogTheme</item>
+    </style>
+
+    <style name="RedlineAlertDialogTheme" parent="android:Theme.Material.Dialog.Alert">
+        <item name="android:colorBackground">#14060B</item>
+        <item name="android:colorBackgroundFloating">#16070B</item>
+        <item name="android:colorAccent">#FF2A44</item>
+        <item name="android:colorPrimary">#FF2A44</item>
+        <item name="android:colorControlActivated">#FF2A44</item>
+        <item name="android:colorControlNormal">#B07A86</item>
+        <item name="android:textColorPrimary">#FFE8EC</item>
+        <item name="android:textColorSecondary">#C99BA6</item>
+        <item name="android:textColorAlertDialogListItem">#FFE8EC</item>
     </style>
 </resources>

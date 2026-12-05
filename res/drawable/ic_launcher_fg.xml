@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- All geometry strictly inside 66dp circular safe zone (coords 26..79, radius <= 32dp) -->
+
+    <!-- Redline laser horizon bar -->
+    <path
+        android:fillColor="#FF2A44"
+        android:pathData="M39,26 L69,26 L67,28.6 L41,28.6 Z" />
+
+    <!-- Outer beveled obsidian keycap plinth with crimson rim -->
+    <path
+        android:fillColor="#110408"
+        android:strokeColor="#FF2A44"
+        android:strokeWidth="2.2"
+        android:strokeLineJoin="miter"
+        android:pathData="M35,33 L73,33 L79,39 L79,71 L73,77 L35,77 L29,71 L29,39 Z" />
+
+    <!-- Sculpted keycap upper dish -->
+    <path
+        android:fillColor="#1E0911"
+        android:strokeColor="#4D1726"
+        android:strokeWidth="1.1"
+        android:pathData="M37,36.5 L71,36.5 L75,40.5 L75,65.5 L71,69.5 L37,69.5 L33,65.5 L33,40.5 Z" />
+
+    <!-- Subtle top bevel highlight -->
+    <path
+        android:fillColor="#40FF6F85"
+        android:pathData="M37.5,37.2 L70.5,37.2 L72.5,39.2 L35.5,39.2 Z" />
+
+    <!-- Lower keycap crimson laser under-glow -->
+    <path
+        android:fillColor="#FF2A44"
+        android:pathData="M38,72.2 L70,72.2 L68,74.6 L40,74.6 Z" />
+
+    <!-- Geometric REDLINE 'R' stem & bowl -->
+    <path
+        android:fillColor="#FFE8EC"
+        android:fillType="evenOdd"
+        android:pathData="M41.5,42 L55.5,42 C60.2,42 63.2,44.9 63.2,48.9 C63.2,52.6 60.4,55.3 56.2,55.8 L46.6,55.8 L46.6,64 L41.5,64 Z M46.6,46.4 L46.6,51.6 L54.8,51.6 C56.9,51.6 58.2,50.5 58.2,49 C58.2,47.5 56.9,46.4 54.8,46.4 Z" />
+
+    <!-- Crimson precision 'R' kick leg -->
+    <path
+        android:fillColor="#FF2A44"
+        android:pathData="M52,55 L57.8,55 L64.2,64 L58.2,64 Z" />
+
+    <!-- Amber tactical terminal cursor block -->
+    <path
+        android:fillColor="#FFB000"
+        android:pathData="M65.8,59.8 L70.8,59.8 L70.8,64 L65.8,64 Z" />
+</vector>

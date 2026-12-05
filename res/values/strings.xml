@@ -3,4 +3,49 @@
     <string name="app_name">Redline Keyboard</string>
     <string name="ime_name">Redline Keyboard</string>
     <string name="subtype_en_us">English (US) — Redline</string>
+
+    <!-- Settings Studio v4.0.0 APEX -->
+    <string name="studio_brand">REDLINE</string>
+    <string name="studio_subtitle">APEX Settings Studio</string>
+    <string name="studio_version_fallback">v4.0.0 APEX</string>
+
+    <!-- Studio Tabs -->
+    <string name="tab_overview">OVERVIEW</string>
+    <string name="tab_key_studio">KEY STUDIO</string>
+    <string name="tab_themes_fonts">THEMES &amp; FONTS</string>
+    <string name="tab_typing_dev">TYPING &amp; DEV</string>
+    <string name="tab_arcade">ARCADE</string>
+
+    <!-- Live Stage & Sandbox -->
+    <string name="stage_header">Live Key Preview</string>
+    <string name="stage_toggle_hide">Hide</string>
+    <string name="stage_toggle_show">Show</string>
+    <string name="stage_hint_sandbox">Type, swipe or dictate here to test live…</string>
+
+    <!-- Setup Wizard & Status -->
+    <string name="status_active">● ACTIVE</string>
+    <string name="status_enabled">◐ ENABLED</string>
+    <string name="status_setup_required">○ SETUP REQUIRED</string>
+    <string name="setup_wizard_title">Quick Setup Wizard</string>
+    <string name="setup_step_1">1. Enable Redline</string>
+    <string name="setup_step_2">2. Select Keyboard</string>
+    <string name="setup_step_3">3. Mic &amp; Style</string>
+    <string name="setup_active_summary">Redline Keyboard is active. Tap status badge to reopen setup actions.</string>
+    <string name="action_enable_redline">Enable Redline</string>
+    <string name="action_switch_keyboard">Switch Keyboard</string>
+    <string name="action_grant_mic">Grant Mic Access</string>
+    <string name="action_mic_ready">Microphone Ready · Tap 🎙 on keyboard</string>
+
+    <!-- Maintenance / Reset -->
+    <string name="maintenance_title">Data &amp; Maintenance</string>
+    <string name="action_clear_dict">Clear Learned Dictionary</string>
+    <string name="dialog_clear_dict_title">Clear learned dictionary?</string>
+    <string name="dialog_clear_dict_msg">Removes all personally learned words and next-word phrase boosts. Built-in vocabulary is preserved.</string>
+    <string name="toast_dict_cleared">Learned dictionary cleared.</string>
+    <string name="action_reset_all">Reset All Settings</string>
+    <string name="dialog_reset_all_title">Reset all settings?</string>
+    <string name="dialog_reset_all_msg">Restores theme, Key Studio, fonts, toolbar, snippets, and typing preferences to v4.0 APEX defaults.</string>
+    <string name="toast_all_reset">All settings restored to APEX defaults.</string>
+    <string name="toast_font_loading">Importing font…</string>
+    <string name="toast_font_invalid">Invalid font file — choose a valid .ttf or .otf file (max 12MB).</string>
 </resources>

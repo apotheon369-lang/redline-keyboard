@@ -1,17 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.redline.keyboard"
-    android:versionCode="7"
-    android:versionName="3.0.0">
+    android:versionCode="13"
+    android:versionName="4.1.0">
 
     <uses-sdk
         android:minSdkVersion="26"
         android:targetSdkVersion="34" />
 
-    <!-- Haptics + Microphone + System SpeechRecognizer support -->
+    <!-- Haptics + Microphone for on-device / system SpeechRecognizer -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.INTERNET" />
 
     <!-- Allow installation on devices without a hardware microphone -->
     <uses-feature
@@ -29,9 +28,10 @@
     </queries>
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:hardwareAccelerated="true"
-        android:icon="@drawable/ic_launcher"
+        android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="false"
         android:theme="@style/RedlineAppTheme">

@@ -6,29 +6,38 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.speech.RecognitionListener;
 import android.speech.RecognitionService;
 import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
+
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.Set;
 
 /**
- * Redline Instant AI Voice Dictation Engine (Android 8 - 15).
+ * Redline Instant AI Voice Dictation Engine (v4.0.0 APEX — Android 8 - 15).
  *
- * Handles:
- * 1. Proper Service Context + EXTRA_CALLING_PACKAGE (required by Google/OEM Speech Services)
- * 2. Smart recognizer selection (On-Device API 31+ -> Default -> Explicit RecognitionService ComponentName)
- * 3. Reliable automatic fallback to foreground VoiceCaptureActivity on ALL Android 11-15 IME mic/service errors
- * 4. Session-isolated callbacks, watchdog timeouts (no hung "listening" state), bounded smoothed RMS [0..1]
- * 5. Word-boundary-safe spoken punctuation formatting that preserves domains, filenames, and regular words
+ * Features:
+ * 1. Transient AudioFocusRequest (AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE) per session
+ * 2. Static WeakReference session-guarded RecognitionListener + full handler teardown on release()
+ * 3. Off-UI-thread PackageManager RecognitionService discovery caching
+ * 4. Monotonic SystemClock.elapsedRealtime() watchdogs & sustained-RMS speech gate
+ * 5. Graceful stopListening() + 700ms final-rescoring window on manual stop(true)
+ * 6. BadParcelableException-safe Bundle extraction & single-pass context-aware punctuation formatter
  */
 public final class VoiceController {
 
@@ -45,35 +54,52 @@ public final class VoiceController {
     private static final long START_READY_TIMEOUT_MS = 3500L;
     private static final long IDLE_SILENCE_TIMEOUT_MS = 12000L;
     private static final long DECODE_TIMEOUT_MS = 6000L;
+    private static final long FINALIZE_TIMEOUT_MS = 700L;
     private static final long MAX_SESSION_MS = 60000L;
 
-    // Pre-compiled word-boundary spoken punctuation patterns (longest phrases first)
-    private static final Pattern P_NEW_PARAGRAPH = Pattern.compile("(?i)\\bnew paragraph\\b");
-    private static final Pattern P_NEW_LINE = Pattern.compile("(?i)\\b(?:new line|newline)\\b");
-    private static final Pattern P_QUESTION = Pattern.compile("(?i)\\bquestion mark\\b");
-    private static final Pattern P_EXCLAMATION = Pattern.compile("(?i)\\b(?:exclamation mark|exclamation point)\\b");
-    private static final Pattern P_ELLIPSIS = Pattern.compile("(?i)\\b(?:ellipsis|dot dot dot)\\b");
-    private static final Pattern P_SEMICOLON = Pattern.compile("(?i)\\b(?:semicolon|semi colon)\\b");
-    private static final Pattern P_COLON = Pattern.compile("(?i)\\bcolon\\b");
-    private static final Pattern P_COMMA = Pattern.compile("(?i)\\bcomma\\b");
-    private static final Pattern P_PERIOD = Pattern.compile("(?i)\\b(?:period|full stop)\\b");
-    private static final Pattern P_OPEN_PAREN = Pattern.compile("(?i)\\b(?:open parenthesis|open paren|left parenthesis|left paren)\\b");
-    private static final Pattern P_CLOSE_PAREN = Pattern.compile("(?i)\\b(?:close parenthesis|close paren|right parenthesis|right paren)\\b");
-    private static final Pattern P_QUOTE = Pattern.compile("(?i)\\b(?:open quote|close quote|quotation mark)\\b");
-    private static final Pattern P_AT_SIGN = Pattern.compile("(?i)\\bat sign\\b");
-    private static final Pattern P_HASHTAG = Pattern.compile("(?i)\\b(?:hashtag|hash tag)\\b[ \\t]*");
-    private static final Pattern P_BACKSLASH = Pattern.compile("(?i)\\b(?:back slash|backslash)\\b");
-    private static final Pattern P_SLASH = Pattern.compile("(?i)\\b(?:forward slash|slash)\\b");
-    private static final Pattern P_UNDERSCORE = Pattern.compile("(?i)\\bunderscore\\b");
-    private static final Pattern P_DASH = Pattern.compile("(?i)\\b(?:dash|hyphen)\\b");
+    static final float RMS_SPEECH_THRESHOLD_DB = 2.5f;
+    static final int RMS_SUSTAINED_FRAMES_REQUIRED = 4;
 
-    private static final Pattern P_SPACE_BEFORE_PUNCT = Pattern.compile("[ \\t]+([.,!?;:)])");
-    private static final Pattern P_SPACE_AFTER_OPEN_PAREN = Pattern.compile("\\([ \\t]+");
-    private static final Pattern P_SPACE_AROUND_NL = Pattern.compile("[ \\t]*\\n[ \\t]*");
-    private static final Pattern P_MULTI_SPACE = Pattern.compile("[ \\t]{2,}");
-    private static final Pattern P_PRONOUN_I = Pattern.compile("\\bi\\b");
-    private static final Pattern P_PRONOUN_I_CONTRACTION = Pattern.compile("\\bi(['\u2019](?:m|ve|ll|d))\\b");
-    private static final String BACKSLASH_REPL = Matcher.quoteReplacement("\\");
+    // Context-safety word sets to preserve normal English prose in formatSpokenText()
+    private static final Set<String> PERIOD_PREV_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "a", "the", "this", "that", "my", "her", "his", "our", "their", "its", "your",
+            "grace", "time", "waiting", "trial", "short", "long", "brief", "extended", "certain",
+            "pay", "billing", "probation", "gestation", "incubation", "recovery", "cooling",
+            "quiet", "busy", "dark", "golden", "modern", "ancient", "early", "late", "same",
+            "entire", "whole", "next", "last", "first", "second", "third", "final", "one", "two", "three"
+    )));
+    private static final Set<String> PERIOD_NEXT_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "of", "in", "for", "was", "is", "are", "were", "between", "from", "during",
+            "piece", "drama", "table", "end", "after", "before", "when", "where", "until"
+    )));
+    private static final Set<String> COLON_PREV_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "a", "the", "my", "his", "her", "your", "our", "their"
+    )));
+    private static final Set<String> COLON_NEXT_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "cancer", "cleanse", "health", "surgery", "polyp", "polyps", "scope", "screening", "wall"
+    )));
+    private static final Set<String> DASH_PREV_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "door", "a", "the", "mad", "quick", "yard", "meter", "slap", "rainbow", "geometry",
+            "pine", "car", "front", "rear", "on", "to", "and", "will", "can", "would", "could", "might"
+    )));
+    private static final Set<String> DASH_NEXT_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "of", "to", "out", "in", "off", "away", "cam", "board", "for", "through",
+            "into", "around", "down", "up", "back", "over"
+    )));
+    private static final Set<String> SLASH_PREV_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "a", "the", "to", "and", "will", "can", "would", "could", "might"
+    )));
+    private static final Set<String> SLASH_NEXT_BLOCK = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+            "prices", "costs", "budgets", "rates", "spending", "jobs", "taxes",
+            "the", "a", "through", "at", "down", "it", "them"
+    )));
+
+    // Cached off-UI-thread PackageManager discovery results
+    private static final Object SERVICE_CACHE_LOCK = new Object();
+    private static volatile ComponentName cachedRecService = null;
+    private static volatile boolean recServiceResolved = false;
+    private static volatile Boolean cachedSystemSpeechAvailable = null;
+    private static volatile boolean prewarmStarted = false;
 
     private final Context ctx;
     private final RedlinePrefs prefs;
@@ -81,9 +107,13 @@ public final class VoiceController {
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private SpeechRecognizer recognizer;
+    private AudioFocusRequest activeAudioFocus;
     private volatile boolean listening = false;
+    private volatile boolean released = false;
+    private boolean finalizing = false;
     private boolean readyReceived = false;
     private boolean gotAudioOrSpeech = false;
+    private int sustainedRmsFrames = 0;
     private String lastPartial = "";
     private long startMs = 0L;
     private int sessionSeq = 0;
@@ -92,12 +122,14 @@ public final class VoiceController {
     private Runnable startWatchdog;
     private Runnable idleWatchdog;
     private Runnable maxSessionWatchdog;
+    private Runnable finalizeWatchdog;
 
     public VoiceController(Context serviceCtx, RedlinePrefs prefs, Callback callback) {
         // Keep the actual Service/Activity context (NOT getApplicationContext) so Android 13+ mic attribution works.
         this.ctx = serviceCtx;
         this.prefs = prefs;
         this.callback = callback;
+        prewarmServiceDiscoveryAsync(serviceCtx);
     }
 
     public boolean isListening() {
@@ -105,6 +137,7 @@ public final class VoiceController {
     }
 
     public boolean hasMicPermission() {
+        if (ctx == null) return false;
         try {
             return ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         } catch (Throwable t) {
@@ -113,7 +146,9 @@ public final class VoiceController {
     }
 
     public void toggle() {
+        if (released) return;
         runOnMain(() -> {
+            if (released) return;
             if (listening) {
                 stop(true);
             } else {
@@ -123,7 +158,9 @@ public final class VoiceController {
     }
 
     public void start() {
+        if (released) return;
         runOnMain(() -> {
+            if (released) return;
             if (!hasMicPermission()) {
                 resetStateAndDestroy();
                 callback.onVoiceRms(0f);
@@ -141,6 +178,7 @@ public final class VoiceController {
 
             // Tear down any prior session before creating a fresh recognizer
             final int mySession = ++sessionSeq;
+            finalizing = false;
             cancelWatchdogs();
             destroyRecognizerOnMain();
 
@@ -154,14 +192,16 @@ public final class VoiceController {
                     callback.onVoiceNeedForegroundFallback();
                     return;
                 }
-                recognizer.setRecognitionListener(new ListenerImpl(mySession));
+                recognizer.setRecognitionListener(new ListenerImpl(this, mySession));
 
+                activeAudioFocus = requestDictationAudioFocus(ctx);
                 Intent intent = buildRecognizerIntent(ctx, prefs.isVoiceOfflineOnly());
                 lastPartial = "";
                 readyReceived = false;
                 gotAudioOrSpeech = false;
+                sustainedRmsFrames = 0;
                 smoothedRms = 0f;
-                startMs = System.currentTimeMillis();
+                startMs = SystemClock.elapsedRealtime();
                 listening = true;
 
                 callback.onVoiceRms(0f);
@@ -171,6 +211,7 @@ public final class VoiceController {
                 recognizer.startListening(intent);
             } catch (Throwable t) {
                 sessionSeq++;
+                finalizing = false;
                 cancelWatchdogs();
                 destroyRecognizerOnMain();
                 listening = false;
@@ -184,26 +225,51 @@ public final class VoiceController {
     }
 
     public void stop(boolean commitPartialIfNeeded) {
+        if (released) return;
         runOnMain(() -> {
-            if (!listening) return;
-            sessionSeq++;
-            listening = false;
-            cancelWatchdogs();
-            destroyRecognizerOnMain();
+            if (released || !listening) return;
 
-            smoothedRms = 0f;
-            callback.onVoiceRms(0f);
-
-            String pending = lastPartial;
-            lastPartial = "";
-            if (commitPartialIfNeeded && !pending.trim().isEmpty()) {
-                String out = formatSpokenText(pending, prefs.isVoiceSmartPunct());
-                if (!out.isEmpty()) {
-                    callback.onVoiceFinal(out);
+            // Manual stop with commit: invoke graceful stopListening() + 700ms rescore window
+            if (commitPartialIfNeeded && !finalizing && recognizer != null
+                    && (readyReceived || gotAudioOrSpeech || !lastPartial.trim().isEmpty())) {
+                final int mySession = sessionSeq;
+                finalizing = true;
+                cancelWatchdogs();
+                smoothedRms = 0f;
+                callback.onVoiceRms(0f);
+                callback.onVoiceStateChanged(true, "FINALIZING...");
+                armFinalizeWatchdog(mySession);
+                try {
+                    recognizer.stopListening();
+                    return;
+                } catch (Throwable ignored) {
+                    // Fall through to immediate commit below
                 }
             }
-            callback.onVoiceStateChanged(false, null);
+
+            finishStopImmediateOnMain(commitPartialIfNeeded);
         });
+    }
+
+    private void finishStopImmediateOnMain(boolean commitPartialIfNeeded) {
+        sessionSeq++;
+        listening = false;
+        finalizing = false;
+        cancelWatchdogs();
+        destroyRecognizerOnMain();
+
+        smoothedRms = 0f;
+        callback.onVoiceRms(0f);
+
+        String pending = lastPartial;
+        lastPartial = "";
+        if (commitPartialIfNeeded && !pending.trim().isEmpty()) {
+            String out = formatSpokenText(pending, prefs.isVoiceSmartPunct());
+            if (!out.isEmpty()) {
+                callback.onVoiceFinal(out);
+            }
+        }
+        callback.onVoiceStateChanged(false, null);
     }
 
     public void cancel() {
@@ -211,14 +277,18 @@ public final class VoiceController {
     }
 
     public void release() {
+        released = true;
+        mainHandler.removeCallbacksAndMessages(null);
         runOnMain(this::resetStateAndDestroy);
     }
 
     private void resetStateAndDestroy() {
         sessionSeq++;
         listening = false;
+        finalizing = false;
         readyReceived = false;
         gotAudioOrSpeech = false;
+        sustainedRmsFrames = 0;
         lastPartial = "";
         smoothedRms = 0f;
         cancelWatchdogs();
@@ -233,10 +303,6 @@ public final class VoiceController {
         }
     }
 
-    private void destroyRecognizer() {
-        runOnMain(this::destroyRecognizerOnMain);
-    }
-
     private void destroyRecognizerOnMain() {
         if (recognizer != null) {
             SpeechRecognizer rec = recognizer;
@@ -247,6 +313,11 @@ public final class VoiceController {
             try {
                 rec.destroy();
             } catch (Throwable ignored) {}
+        }
+        if (activeAudioFocus != null) {
+            AudioFocusRequest req = activeAudioFocus;
+            activeAudioFocus = null;
+            abandonDictationAudioFocus(ctx, req);
         }
     }
 
@@ -263,6 +334,10 @@ public final class VoiceController {
             mainHandler.removeCallbacks(maxSessionWatchdog);
             maxSessionWatchdog = null;
         }
+        if (finalizeWatchdog != null) {
+            mainHandler.removeCallbacks(finalizeWatchdog);
+            finalizeWatchdog = null;
+        }
     }
 
     private void armStartWatchdog(int mySession) {
@@ -270,10 +345,11 @@ public final class VoiceController {
             mainHandler.removeCallbacks(startWatchdog);
         }
         startWatchdog = () -> {
-            if (mySession != sessionSeq || !listening || readyReceived || gotAudioOrSpeech) return;
-            // Background IME recognizer hung without ever becoming ready -> foreground fallback!
+            if (released || mySession != sessionSeq || !listening || readyReceived || gotAudioOrSpeech) return;
+            // Background IME recognizer hung without ever becoming ready -> foreground fallback
             sessionSeq++;
             listening = false;
+            finalizing = false;
             cancelWatchdogs();
             destroyRecognizerOnMain();
             smoothedRms = 0f;
@@ -301,10 +377,22 @@ public final class VoiceController {
         mainHandler.postDelayed(maxSessionWatchdog, MAX_SESSION_MS);
     }
 
+    private void armFinalizeWatchdog(int mySession) {
+        if (finalizeWatchdog != null) {
+            mainHandler.removeCallbacks(finalizeWatchdog);
+        }
+        finalizeWatchdog = () -> {
+            if (released || mySession != sessionSeq || !listening) return;
+            finishStopImmediateOnMain(true);
+        };
+        mainHandler.postDelayed(finalizeWatchdog, FINALIZE_TIMEOUT_MS);
+    }
+
     private void handleSessionTimeout(int mySession) {
-        if (mySession != sessionSeq || !listening) return;
+        if (released || mySession != sessionSeq || !listening) return;
         sessionSeq++;
         listening = false;
+        finalizing = false;
         cancelWatchdogs();
         destroyRecognizerOnMain();
         smoothedRms = 0f;
@@ -324,6 +412,125 @@ public final class VoiceController {
         }
     }
 
+    // ---- AudioFocus helpers (shared with VoiceCaptureActivity) ----
+
+    static AudioFocusRequest requestDictationAudioFocus(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return null;
+            AudioAttributes attrs = new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build();
+            AudioFocusRequest req = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+                    .setAudioAttributes(attrs)
+                    .setWillPauseWhenDucked(false)
+                    .build();
+            am.requestAudioFocus(req);
+            return req;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static void abandonDictationAudioFocus(Context ctx, AudioFocusRequest req) {
+        if (ctx == null || req == null) return;
+        try {
+            Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+            AudioManager am = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                am.abandonAudioFocusRequest(req);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    // ---- Off-UI-thread PackageManager Discovery Cache ----
+
+    static void prewarmServiceDiscoveryAsync(Context ctx) {
+        if (ctx == null || prewarmStarted) return;
+        final Context app = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        synchronized (SERVICE_CACHE_LOCK) {
+            if (prewarmStarted) return;
+            prewarmStarted = true;
+        }
+        Thread t = new Thread(() -> {
+            resolveExplicitRecService(app);
+            resolveSystemSpeechAvailable(app);
+        }, "redline-voice-pm");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static ComponentName resolveExplicitRecService(Context ctx) {
+        if (recServiceResolved) return cachedRecService;
+        synchronized (SERVICE_CACHE_LOCK) {
+            if (recServiceResolved) return cachedRecService;
+            ComponentName found = null;
+            try {
+                PackageManager pm = ctx.getPackageManager();
+                List<ResolveInfo> services = pm.queryIntentServices(
+                        new Intent(RecognitionService.SERVICE_INTERFACE), 0);
+                if (services != null && !services.isEmpty()) {
+                    ResolveInfo pick = null;
+                    for (ResolveInfo ri : services) {
+                        if (ri == null || ri.serviceInfo == null || !ri.serviceInfo.enabled) continue;
+                        if (pick == null) pick = ri;
+                        String pkg = ri.serviceInfo.packageName != null
+                                ? ri.serviceInfo.packageName.toLowerCase(Locale.US) : "";
+                        if (pkg.contains("google") || pkg.contains("speech")
+                                || pkg.contains("futo") || pkg.contains("whisper")) {
+                            pick = ri;
+                            break;
+                        }
+                    }
+                    if (pick != null && pick.serviceInfo != null) {
+                        found = new ComponentName(pick.serviceInfo.packageName, pick.serviceInfo.name);
+                    }
+                }
+            } catch (Throwable ignored) {}
+            cachedRecService = found;
+            recServiceResolved = true;
+            return found;
+        }
+    }
+
+    private static boolean resolveSystemSpeechAvailable(Context ctx) {
+        Boolean cached = cachedSystemSpeechAvailable;
+        if (cached != null) return cached;
+        boolean avail = false;
+        try {
+            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            avail = i.resolveActivity(ctx.getPackageManager()) != null;
+        } catch (Throwable ignored) {}
+        cachedSystemSpeechAvailable = avail;
+        return avail;
+    }
+
+    // ---- Safe Parcelable Extraction (shared with VoiceCaptureActivity) ----
+
+    static ArrayList<String> safeGetStringArrayList(Bundle bundle, String key) {
+        if (bundle == null || key == null) return null;
+        try {
+            return bundle.getStringArrayList(key);
+        } catch (Throwable ignored) {
+            // Guards against OEM BadParcelableException / ClassCastException
+            return null;
+        }
+    }
+
+    static ArrayList<String> safeGetStringArrayListExtra(Intent intent, String key) {
+        if (intent == null || key == null) return null;
+        try {
+            return intent.getStringArrayListExtra(key);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    // ---- Public Static Helpers (Locked Contract) ----
+
     public static SpeechRecognizer createBestRecognizer(Context ctx, boolean preferOffline) {
         if (ctx == null) return null;
 
@@ -340,28 +547,11 @@ public final class VoiceController {
             }
         } catch (Throwable ignored) {}
 
-        // Explicit RecognitionService discovery fallback (handles OEMs where default setting is blank)
+        // Explicit RecognitionService discovery fallback (uses off-UI-thread cache when prewarmed)
         try {
-            PackageManager pm = ctx.getPackageManager();
-            List<ResolveInfo> services = pm.queryIntentServices(
-                    new Intent(RecognitionService.SERVICE_INTERFACE), 0);
-            if (services != null && !services.isEmpty()) {
-                ResolveInfo pick = null;
-                for (ResolveInfo ri : services) {
-                    if (ri == null || ri.serviceInfo == null || !ri.serviceInfo.enabled) continue;
-                    if (pick == null) pick = ri;
-                    String pkg = ri.serviceInfo.packageName != null
-                            ? ri.serviceInfo.packageName.toLowerCase(Locale.US) : "";
-                    if (pkg.contains("google") || pkg.contains("speech")
-                            || pkg.contains("futo") || pkg.contains("whisper")) {
-                        pick = ri;
-                        break;
-                    }
-                }
-                if (pick != null && pick.serviceInfo != null) {
-                    ComponentName cn = new ComponentName(pick.serviceInfo.packageName, pick.serviceInfo.name);
-                    return SpeechRecognizer.createSpeechRecognizer(ctx, cn);
-                }
+            ComponentName cn = resolveExplicitRecService(ctx);
+            if (cn != null) {
+                return SpeechRecognizer.createSpeechRecognizer(ctx, cn);
             }
         } catch (Throwable ignored) {}
 
@@ -393,12 +583,7 @@ public final class VoiceController {
 
     public static boolean canLaunchSystemSpeechIntent(Context ctx) {
         if (ctx == null) return false;
-        try {
-            Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            return i.resolveActivity(ctx.getPackageManager()) != null;
-        } catch (Throwable t) {
-            return false;
-        }
+        return resolveSystemSpeechAvailable(ctx);
     }
 
     public static boolean isOfflineLanguageError(int error) {
@@ -452,112 +637,428 @@ public final class VoiceController {
         }
     }
 
+    // ---- Fast Single-Pass Context-Aware Spoken Punctuation Formatter ----
+
+    private static final int SPACING_WORD = 0;        // space before, space after
+    private static final int SPACING_ATTACH_LEFT = 1; // no space before, space after (.,!?;:) closing")
+    private static final int SPACING_ATTACH_RIGHT = 2;// space before, no space after (( # opening")
+    private static final int SPACING_TIGHT = 3;       // no space before, no space after (/ \ _ - @)
+    private static final int SPACING_NEWLINE = 4;     // no space before or after (\n, \n\n)
+
+    /**
+     * Single-pass spoken punctuation & capitalization formatter (zero regex passes).
+     * Preserves normal English prose ("period of time", "door dash", "slash prices"),
+     * cleans spaces around / \ _ - @ ", capitalizes sentence starts, and never falsely
+     * capitalizes after ellipsis (...).
+     */
     public static String formatSpokenText(String raw, boolean smartPunct) {
         if (raw == null) return "";
-        String s = raw.trim();
-        if (s.isEmpty()) return "";
-        if (!smartPunct) return s;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        if (!smartPunct) return trimmed;
 
-        s = P_NEW_PARAGRAPH.matcher(s).replaceAll("\n\n");
-        s = P_NEW_LINE.matcher(s).replaceAll("\n");
-        s = P_QUESTION.matcher(s).replaceAll("?");
-        s = P_EXCLAMATION.matcher(s).replaceAll("!");
-        s = P_ELLIPSIS.matcher(s).replaceAll("...");
-        s = P_SEMICOLON.matcher(s).replaceAll(";");
-        s = P_COLON.matcher(s).replaceAll(":");
-        s = P_COMMA.matcher(s).replaceAll(",");
-        s = P_PERIOD.matcher(s).replaceAll(".");
-        s = P_OPEN_PAREN.matcher(s).replaceAll("(");
-        s = P_CLOSE_PAREN.matcher(s).replaceAll(")");
-        s = P_QUOTE.matcher(s).replaceAll("\"");
-        s = P_AT_SIGN.matcher(s).replaceAll("@");
-        s = P_HASHTAG.matcher(s).replaceAll("#");
-        s = P_BACKSLASH.matcher(s).replaceAll(BACKSLASH_REPL);
-        s = P_SLASH.matcher(s).replaceAll("/");
-        s = P_UNDERSCORE.matcher(s).replaceAll("_");
-        s = P_DASH.matcher(s).replaceAll("-");
+        // 1. Linear tokenization splitting horizontal whitespace and isolating '\n'
+        int len = trimmed.length();
+        ArrayList<String> tokens = new ArrayList<>(Math.max(8, len / 4));
+        ArrayList<String> lower = new ArrayList<>(Math.max(8, len / 4));
+        int pos = 0;
+        while (pos < len) {
+            char c = trimmed.charAt(pos);
+            if (c == '\r') {
+                pos++;
+                continue;
+            }
+            if (c == '\n') {
+                tokens.add("\n");
+                lower.add("\n");
+                pos++;
+                continue;
+            }
+            if (c == ' ' || c == '\t') {
+                pos++;
+                continue;
+            }
+            int start = pos;
+            while (pos < len) {
+                char ch = trimmed.charAt(pos);
+                if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') break;
+                pos++;
+            }
+            String tok = trimmed.substring(start, pos);
+            tokens.add(tok);
+            lower.add(tok.toLowerCase(Locale.US));
+        }
 
-        // Clean horizontal spacing without collapsing intentional double newlines or breaking domains like google.com
-        s = P_SPACE_BEFORE_PUNCT.matcher(s).replaceAll("$1");
-        s = P_SPACE_AFTER_OPEN_PAREN.matcher(s).replaceAll("(");
-        s = P_SPACE_AROUND_NL.matcher(s).replaceAll("\n");
-        s = P_MULTI_SPACE.matcher(s).replaceAll(" ");
+        int count = tokens.size();
+        if (count == 0) return "";
 
-        s = P_PRONOUN_I.matcher(s).replaceAll("I");
-        s = P_PRONOUN_I_CONTRACTION.matcher(s).replaceAll("I$1");
+        // 2. Single pass phrase/punctuation resolution + spacing + capitalization
+        StringBuilder out = new StringBuilder(len + 8);
+        boolean capNext = true;
+        boolean suppressNextSpace = true; // start of output needs no leading space
+        boolean inQuote = false;
+        String prevWordLower = null;
 
-        StringBuilder out = new StringBuilder(s.length());
-        boolean capNext = false;
-        int len = s.length();
-        for (int i = 0; i < len; i++) {
-            char c = s.charAt(i);
-            if (capNext && Character.isLetter(c)) {
-                out.append(Character.toUpperCase(c));
-                capNext = false;
-            } else {
-                out.append(c);
-                if (c == '\n') {
+        int i = 0;
+        while (i < count) {
+            String w0 = lower.get(i);
+            String w1 = (i + 1 < count) ? lower.get(i + 1) : null;
+            String w2 = (i + 2 < count) ? lower.get(i + 2) : null;
+
+            String emitted = null;
+            int spacing = SPACING_WORD;
+            int consumed = 1;
+            boolean nextCapTrigger = false;
+            boolean preservesCapState = false;
+
+            // Existing newline token
+            if ("\n".equals(w0)) {
+                emitted = "\n";
+                spacing = SPACING_NEWLINE;
+                nextCapTrigger = true;
+            }
+            // 3-word commands
+            else if ("dot".equals(w0) && "dot".equals(w1) && "dot".equals(w2)) {
+                emitted = "...";
+                spacing = SPACING_ATTACH_LEFT;
+                consumed = 3;
+                // Ellipsis MUST NOT falsely capitalize the following word
+                nextCapTrigger = false;
+            }
+            // 2-word unambiguous commands
+            else if ("new".equals(w0) && "paragraph".equals(w1)) {
+                emitted = "\n\n";
+                spacing = SPACING_NEWLINE;
+                consumed = 2;
+                nextCapTrigger = true;
+            } else if ("new".equals(w0) && "line".equals(w1)) {
+                emitted = "\n";
+                spacing = SPACING_NEWLINE;
+                consumed = 2;
+                nextCapTrigger = true;
+            } else if ("question".equals(w0) && "mark".equals(w1)) {
+                emitted = "?";
+                spacing = SPACING_ATTACH_LEFT;
+                consumed = 2;
+                nextCapTrigger = true;
+            } else if ("exclamation".equals(w0) && ("mark".equals(w1) || "point".equals(w1))) {
+                emitted = "!";
+                spacing = SPACING_ATTACH_LEFT;
+                consumed = 2;
+                nextCapTrigger = true;
+            } else if ("semi".equals(w0) && "colon".equals(w1)) {
+                emitted = ";";
+                spacing = SPACING_ATTACH_LEFT;
+                consumed = 2;
+            } else if ("full".equals(w0) && "stop".equals(w1)) {
+                emitted = ".";
+                spacing = SPACING_ATTACH_LEFT;
+                consumed = 2;
+                nextCapTrigger = true;
+            } else if (("open".equals(w0) || "left".equals(w0))
+                    && ("parenthesis".equals(w1) || "paren".equals(w1))) {
+                emitted = "(";
+                spacing = SPACING_ATTACH_RIGHT;
+                consumed = 2;
+                preservesCapState = true;
+            } else if (("close".equals(w0) || "right".equals(w0))
+                    && ("parenthesis".equals(w1) || "paren".equals(w1))) {
+                emitted = ")";
+                spacing = SPACING_ATTACH_LEFT;
+                consumed = 2;
+            } else if ("open".equals(w0) && "quote".equals(w1)) {
+                emitted = "\"";
+                spacing = SPACING_ATTACH_RIGHT;
+                consumed = 2;
+                inQuote = true;
+                preservesCapState = true;
+            } else if ("close".equals(w0) && "quote".equals(w1)) {
+                emitted = "\"";
+                spacing = SPACING_ATTACH_LEFT;
+                consumed = 2;
+                inQuote = false;
+            } else if ("quotation".equals(w0) && "mark".equals(w1)) {
+                emitted = "\"";
+                spacing = inQuote ? SPACING_ATTACH_LEFT : SPACING_ATTACH_RIGHT;
+                inQuote = !inQuote;
+                consumed = 2;
+                preservesCapState = inQuote;
+            } else if ("at".equals(w0) && "sign".equals(w1)) {
+                emitted = "@";
+                spacing = SPACING_TIGHT;
+                consumed = 2;
+            } else if ("hash".equals(w0) && "tag".equals(w1)) {
+                emitted = "#";
+                spacing = SPACING_ATTACH_RIGHT;
+                consumed = 2;
+            } else if ("back".equals(w0) && "slash".equals(w1)) {
+                emitted = "\\";
+                spacing = SPACING_TIGHT;
+                consumed = 2;
+            } else if ("forward".equals(w0) && "slash".equals(w1)) {
+                emitted = "/";
+                spacing = SPACING_TIGHT;
+                consumed = 2;
+            }
+            // 1-word unambiguous commands
+            else if ("newline".equals(w0)) {
+                emitted = "\n";
+                spacing = SPACING_NEWLINE;
+                nextCapTrigger = true;
+            } else if ("ellipsis".equals(w0)) {
+                emitted = "...";
+                spacing = SPACING_ATTACH_LEFT;
+                nextCapTrigger = false;
+            } else if ("semicolon".equals(w0)) {
+                emitted = ";";
+                spacing = SPACING_ATTACH_LEFT;
+            } else if ("comma".equals(w0)) {
+                emitted = ",";
+                spacing = SPACING_ATTACH_LEFT;
+            } else if ("hashtag".equals(w0)) {
+                emitted = "#";
+                spacing = SPACING_ATTACH_RIGHT;
+            } else if ("backslash".equals(w0)) {
+                emitted = "\\";
+                spacing = SPACING_TIGHT;
+            } else if ("underscore".equals(w0)) {
+                emitted = "_";
+                spacing = SPACING_TIGHT;
+            } else if ("hyphen".equals(w0)) {
+                emitted = "-";
+                spacing = SPACING_TIGHT;
+            }
+            // Context-sensitive 1-word commands (preserve normal English prose!)
+            else if ("period".equals(w0)
+                    && !PERIOD_PREV_BLOCK.contains(prevWordLower)
+                    && !PERIOD_NEXT_BLOCK.contains(w1)) {
+                emitted = ".";
+                spacing = SPACING_ATTACH_LEFT;
+                nextCapTrigger = true;
+            } else if ("colon".equals(w0)
+                    && !COLON_PREV_BLOCK.contains(prevWordLower)
+                    && !COLON_NEXT_BLOCK.contains(w1)) {
+                emitted = ":";
+                spacing = SPACING_ATTACH_LEFT;
+            } else if ("dash".equals(w0)
+                    && !DASH_PREV_BLOCK.contains(prevWordLower)
+                    && !DASH_NEXT_BLOCK.contains(w1)) {
+                emitted = "-";
+                spacing = SPACING_TIGHT;
+            } else if ("slash".equals(w0)
+                    && !SLASH_PREV_BLOCK.contains(prevWordLower)
+                    && !SLASH_NEXT_BLOCK.contains(w1)) {
+                emitted = "/";
+                spacing = SPACING_TIGHT;
+            }
+
+            if (emitted != null) {
+                if (spacing == SPACING_ATTACH_LEFT || spacing == SPACING_TIGHT || spacing == SPACING_NEWLINE) {
+                    trimTrailingHorizontalSpace(out);
+                } else if (!suppressNextSpace && out.length() > 0) {
+                    out.append(' ');
+                }
+                out.append(emitted);
+                suppressNextSpace = (spacing == SPACING_ATTACH_RIGHT
+                        || spacing == SPACING_TIGHT
+                        || spacing == SPACING_NEWLINE);
+                if (nextCapTrigger) {
                     capNext = true;
-                } else if (c == '.' || c == '!' || c == '?') {
-                    // Only trigger sentence-start capitalization when followed by whitespace (not in google.com / file.txt)
-                    if (i + 1 < len && Character.isWhitespace(s.charAt(i + 1))) {
-                        capNext = true;
-                    }
-                } else if (!Character.isWhitespace(c) && c != '(' && c != '"') {
+                } else if (!preservesCapState) {
                     capNext = false;
                 }
+                prevWordLower = null;
+                i += consumed;
+                continue;
             }
+
+            // Regular spoken word token
+            String word = tokens.get(i);
+            String formattedWord = formatWordToken(word, w0, capNext);
+
+            // Handle standalone punctuation characters already emitted by Android ASR
+            if (formattedWord.length() == 1) {
+                char only = formattedWord.charAt(0);
+                if (only == '.' || only == ',' || only == '!' || only == '?' || only == ';' || only == ':' || only == ')') {
+                    trimTrailingHorizontalSpace(out);
+                    out.append(only);
+                    suppressNextSpace = false;
+                    capNext = (only == '.' || only == '!' || only == '?');
+                    prevWordLower = null;
+                    i++;
+                    continue;
+                } else if (only == '/' || only == '\\' || only == '_' || only == '-' || only == '@') {
+                    trimTrailingHorizontalSpace(out);
+                    out.append(only);
+                    suppressNextSpace = true;
+                    capNext = false;
+                    prevWordLower = null;
+                    i++;
+                    continue;
+                } else if (only == '(') {
+                    if (!suppressNextSpace && out.length() > 0) out.append(' ');
+                    out.append('(');
+                    suppressNextSpace = true;
+                    prevWordLower = null;
+                    i++;
+                    continue;
+                }
+            }
+
+            if (!suppressNextSpace && out.length() > 0) {
+                out.append(' ');
+            }
+            out.append(formattedWord);
+            suppressNextSpace = false;
+
+            // Check if ASR already attached sentence-ending punctuation to this word (ignoring ellipsis "...")
+            capNext = endsWithSentenceTerminal(formattedWord);
+            prevWordLower = stripTrailingPunct(w0);
+            i++;
         }
+
         return out.toString().trim();
     }
 
-    private final class ListenerImpl implements RecognitionListener {
+    private static void trimTrailingHorizontalSpace(StringBuilder sb) {
+        while (sb.length() > 0) {
+            char last = sb.charAt(sb.length() - 1);
+            if (last == ' ' || last == '\t') {
+                sb.setLength(sb.length() - 1);
+            } else {
+                break;
+            }
+        }
+    }
+
+    private static String formatWordToken(String orig, String lower, boolean capNext) {
+        // Pronoun "i" and contractions "i'm", "i've", "i'll", "i'd"
+        if ("i".equals(lower)) {
+            return "I";
+        }
+        if (lower.length() >= 3 && lower.charAt(0) == 'i') {
+            char q = lower.charAt(1);
+            if (q == '\'' || q == '\u2019') {
+                String tail = lower.substring(2);
+                if ("m".equals(tail) || "ve".equals(tail) || "ll".equals(tail) || "d".equals(tail)) {
+                    return "I" + orig.substring(1);
+                }
+            }
+        }
+        if (!capNext || orig.isEmpty()) return orig;
+        // Preserve URLs/domains like http://... or www.example.com
+        if (lower.startsWith("http://") || lower.startsWith("https://") || lower.startsWith("www.")) {
+            return orig;
+        }
+        // Capitalize first letter (skipping leading opening quote/paren if attached by ASR)
+        int len = orig.length();
+        for (int k = 0; k < len; k++) {
+            char c = orig.charAt(k);
+            if (Character.isLetter(c)) {
+                if (Character.isLowerCase(c)) {
+                    return orig.substring(0, k) + Character.toUpperCase(c) + orig.substring(k + 1);
+                }
+                return orig;
+            }
+            if (c != '(' && c != '"' && c != '\'' && c != '\u201C') {
+                return orig;
+            }
+        }
+        return orig;
+    }
+
+    private static boolean endsWithSentenceTerminal(String word) {
+        int end = word.length() - 1;
+        while (end >= 0 && (word.charAt(end) == '"' || word.charAt(end) == ')' || word.charAt(end) == '\u201D')) {
+            end--;
+        }
+        if (end < 0) return false;
+        char c = word.charAt(end);
+        if (c == '!' || c == '?') return true;
+        if (c == '.') {
+            // Do NOT capitalize after ellipsis ("..." or "..")
+            if (end >= 1 && word.charAt(end - 1) == '.') return false;
+            return true;
+        }
+        return false;
+    }
+
+    private static String stripTrailingPunct(String s) {
+        int end = s.length();
+        while (end > 0) {
+            char c = s.charAt(end - 1);
+            if (c == '.' || c == ',' || c == '!' || c == '?' || c == ';' || c == ':' || c == '"' || c == ')') {
+                end--;
+            } else {
+                break;
+            }
+        }
+        return end == s.length() ? s : s.substring(0, end);
+    }
+
+    // ---- Static Session-Isolated Listener (Zero Service Context Leak) ----
+
+    private static final class ListenerImpl implements RecognitionListener {
+        private final WeakReference<VoiceController> ownerRef;
         private final int mySession;
 
-        ListenerImpl(int mySession) {
+        ListenerImpl(VoiceController owner, int mySession) {
+            this.ownerRef = new WeakReference<>(owner);
             this.mySession = mySession;
         }
 
-        private boolean isActive() {
-            return mySession == sessionSeq && listening;
+        private VoiceController activeOwner() {
+            VoiceController c = ownerRef.get();
+            if (c == null || c.released || mySession != c.sessionSeq || !c.listening) {
+                return null;
+            }
+            return c;
         }
 
         @Override
         public void onReadyForSpeech(Bundle params) {
-            if (!isActive()) return;
-            readyReceived = true;
-            if (startWatchdog != null) {
-                mainHandler.removeCallbacks(startWatchdog);
-                startWatchdog = null;
+            VoiceController c = activeOwner();
+            if (c == null || c.finalizing) return;
+            c.readyReceived = true;
+            if (c.startWatchdog != null) {
+                c.mainHandler.removeCallbacks(c.startWatchdog);
+                c.startWatchdog = null;
             }
-            armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
-            callback.onVoiceStateChanged(true, "SPEAK NOW");
+            c.armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
+            c.callback.onVoiceStateChanged(true, "SPEAK NOW");
         }
 
         @Override
         public void onBeginningOfSpeech() {
-            if (!isActive()) return;
-            readyReceived = true;
-            gotAudioOrSpeech = true;
-            if (startWatchdog != null) {
-                mainHandler.removeCallbacks(startWatchdog);
-                startWatchdog = null;
+            VoiceController c = activeOwner();
+            if (c == null || c.finalizing) return;
+            c.readyReceived = true;
+            c.gotAudioOrSpeech = true;
+            if (c.startWatchdog != null) {
+                c.mainHandler.removeCallbacks(c.startWatchdog);
+                c.startWatchdog = null;
             }
-            armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
-            callback.onVoiceStateChanged(true, "PICKING UP...");
+            c.armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
+            c.callback.onVoiceStateChanged(true, "PICKING UP...");
         }
 
         @Override
         public void onRmsChanged(float rmsdB) {
-            if (!isActive()) return;
-            if (!Float.isNaN(rmsdB) && !Float.isInfinite(rmsdB) && rmsdB > 1.5f) {
-                gotAudioOrSpeech = true;
+            VoiceController c = activeOwner();
+            if (c == null || c.finalizing) return;
+            if (!Float.isNaN(rmsdB) && !Float.isInfinite(rmsdB) && rmsdB > RMS_SPEECH_THRESHOLD_DB) {
+                c.sustainedRmsFrames++;
+                if (c.sustainedRmsFrames >= RMS_SUSTAINED_FRAMES_REQUIRED) {
+                    c.gotAudioOrSpeech = true;
+                }
+            } else {
+                c.sustainedRmsFrames = 0;
             }
             float rawNorm = normalizeRms(rmsdB);
-            smoothedRms += (rawNorm - smoothedRms) * 0.45f;
-            if (smoothedRms < 0f) smoothedRms = 0f;
-            if (smoothedRms > 1f) smoothedRms = 1f;
-            callback.onVoiceRms(smoothedRms);
+            c.smoothedRms += (rawNorm - c.smoothedRms) * 0.45f;
+            if (c.smoothedRms < 0f) c.smoothedRms = 0f;
+            if (c.smoothedRms > 1f) c.smoothedRms = 1f;
+            c.callback.onVoiceRms(c.smoothedRms);
         }
 
         @Override
@@ -565,81 +1066,89 @@ public final class VoiceController {
 
         @Override
         public void onEndOfSpeech() {
-            if (!isActive()) return;
-            smoothedRms = 0f;
-            callback.onVoiceRms(0f);
-            armIdleWatchdog(mySession, DECODE_TIMEOUT_MS);
-            callback.onVoiceStateChanged(true, "DECODING...");
+            VoiceController c = activeOwner();
+            if (c == null) return;
+            c.smoothedRms = 0f;
+            c.callback.onVoiceRms(0f);
+            if (!c.finalizing) {
+                c.armIdleWatchdog(mySession, DECODE_TIMEOUT_MS);
+                c.callback.onVoiceStateChanged(true, "DECODING...");
+            }
         }
 
         @Override
         public void onError(int error) {
-            if (!isActive()) return;
-            long elapsed = System.currentTimeMillis() - startMs;
-            sessionSeq++;
-            listening = false;
-            cancelWatchdogs();
-            destroyRecognizerOnMain();
+            VoiceController c = activeOwner();
+            if (c == null) return;
+            boolean wasFinalizing = c.finalizing;
+            long elapsed = SystemClock.elapsedRealtime() - c.startMs;
+            c.sessionSeq++;
+            c.listening = false;
+            c.finalizing = false;
+            c.cancelWatchdogs();
+            c.destroyRecognizerOnMain();
 
-            smoothedRms = 0f;
-            callback.onVoiceRms(0f);
+            c.smoothedRms = 0f;
+            c.callback.onVoiceRms(0f);
 
-            String pending = lastPartial;
-            lastPartial = "";
+            String pending = c.lastPartial;
+            c.lastPartial = "";
 
             if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                callback.onVoiceStateChanged(false, null);
-                if (!hasMicPermission()) {
-                    callback.onVoicePermissionNeeded();
+                c.callback.onVoiceStateChanged(false, null);
+                if (!c.hasMicPermission()) {
+                    c.callback.onVoicePermissionNeeded();
                 } else {
-                    // Android 11-15 blocked background IME service mic access -> open foreground capture!
-                    callback.onVoiceNeedForegroundFallback();
+                    c.callback.onVoiceNeedForegroundFallback();
                 }
                 return;
             }
 
-            // If we already captured partial speech, commit it cleanly BEFORE ending voice state!
             if (!pending.trim().isEmpty()) {
-                String out = formatSpokenText(pending, prefs.isVoiceSmartPunct());
+                String out = formatSpokenText(pending, c.prefs.isVoiceSmartPunct());
                 if (!out.isEmpty()) {
-                    callback.onVoiceFinal(out);
+                    c.callback.onVoiceFinal(out);
                 }
-                callback.onVoiceStateChanged(false, null);
+                c.callback.onVoiceStateChanged(false, null);
                 return;
             }
 
-            // Auto-fallback to foreground VoiceCaptureActivity on Android 11-15 IME/service/mic errors
-            // or immediate silent-mute timeouts (< 1200ms with no audio heard).
-            boolean quickSilentFailure = !gotAudioOrSpeech && elapsed < 1200L
+            if (wasFinalizing) {
+                c.callback.onVoiceStateChanged(false, null);
+                return;
+            }
+
+            boolean quickSilentFailure = !c.gotAudioOrSpeech && elapsed < 1200L
                     && error != SpeechRecognizer.ERROR_NETWORK
                     && error != SpeechRecognizer.ERROR_NETWORK_TIMEOUT;
             if (isFallbackError(error) || quickSilentFailure) {
-                callback.onVoiceStateChanged(false, null);
-                callback.onVoiceNeedForegroundFallback();
+                c.callback.onVoiceStateChanged(false, null);
+                c.callback.onVoiceNeedForegroundFallback();
                 return;
             }
 
-            callback.onVoiceStateChanged(false, null);
-            callback.onVoiceError(describeError(error));
+            c.callback.onVoiceStateChanged(false, null);
+            c.callback.onVoiceError(describeError(error));
         }
 
         @Override
         public void onResults(Bundle results) {
-            if (!isActive()) return;
-            sessionSeq++;
-            listening = false;
-            cancelWatchdogs();
-            destroyRecognizerOnMain();
+            VoiceController c = activeOwner();
+            if (c == null) return;
+            c.sessionSeq++;
+            c.listening = false;
+            c.finalizing = false;
+            c.cancelWatchdogs();
+            c.destroyRecognizerOnMain();
 
-            smoothedRms = 0f;
-            callback.onVoiceRms(0f);
+            c.smoothedRms = 0f;
+            c.callback.onVoiceRms(0f);
 
-            String pending = lastPartial;
-            lastPartial = "";
+            String pending = c.lastPartial;
+            c.lastPartial = "";
 
             String best = null;
-            ArrayList<String> matches = results != null
-                    ? results.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+            ArrayList<String> matches = safeGetStringArrayList(results, SpeechRecognizer.RESULTS_RECOGNITION);
             if (matches != null) {
                 for (String m : matches) {
                     if (m != null && !m.trim().isEmpty()) {
@@ -652,32 +1161,34 @@ public final class VoiceController {
                 best = pending;
             }
             if (best != null) {
-                String out = formatSpokenText(best, prefs.isVoiceSmartPunct());
+                String out = formatSpokenText(best, c.prefs.isVoiceSmartPunct());
                 if (!out.isEmpty()) {
-                    callback.onVoiceFinal(out);
+                    c.callback.onVoiceFinal(out);
                 }
             }
-            callback.onVoiceStateChanged(false, null);
+            c.callback.onVoiceStateChanged(false, null);
         }
 
         @Override
         public void onPartialResults(Bundle partialResults) {
-            if (!isActive()) return;
-            ArrayList<String> matches = partialResults != null
-                    ? partialResults.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION) : null;
+            VoiceController c = activeOwner();
+            if (c == null) return;
+            ArrayList<String> matches = safeGetStringArrayList(partialResults, SpeechRecognizer.RESULTS_RECOGNITION);
             if (matches != null && !matches.isEmpty()) {
                 String p = matches.get(0);
                 if (p != null && !p.trim().isEmpty()) {
-                    readyReceived = true;
-                    gotAudioOrSpeech = true;
-                    if (startWatchdog != null) {
-                        mainHandler.removeCallbacks(startWatchdog);
-                        startWatchdog = null;
+                    c.readyReceived = true;
+                    c.gotAudioOrSpeech = true;
+                    if (c.startWatchdog != null) {
+                        c.mainHandler.removeCallbacks(c.startWatchdog);
+                        c.startWatchdog = null;
                     }
-                    armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
-                    if (!p.equals(lastPartial)) {
-                        lastPartial = p;
-                        callback.onVoicePartial(p);
+                    if (!c.finalizing) {
+                        c.armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
+                    }
+                    if (!p.equals(c.lastPartial)) {
+                        c.lastPartial = p;
+                        c.callback.onVoicePartial(p);
                     }
                 }
             }

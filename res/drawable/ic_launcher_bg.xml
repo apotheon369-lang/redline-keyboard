@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Deep obsidian AMOLED deck -->
+    <path
+        android:fillColor="#060002"
+        android:pathData="M0,0h108v108h-108z" />
+    <!-- Subtle crimson tactical glow chamber behind keycap -->
+    <path
+        android:fillColor="#16040A"
+        android:pathData="M54,14 A40,40 0 1,1 53.99,14 Z" />
+    <path
+        android:fillColor="#240710"
+        android:pathData="M54,24 A30,30 0 1,1 53.99,24 Z" />
+    <!-- Micro precision grid lines -->
+    <path
+        android:strokeColor="#2A0B14"
+        android:strokeWidth="0.8"
+        android:pathData="M0,54 L108,54 M54,0 L54,108" />
+    <!-- Outer subtle crimson corner accents -->
+    <path
+        android:fillColor="#3D0D1A"
+        android:pathData="M0,0 L26,0 L0,26 Z M108,108 L82,108 L108,82 Z" />
+</vector>

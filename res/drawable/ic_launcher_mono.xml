@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 13+ monochrome themed icon layer (strictly within 66dp circular safe zone) -->
+
+    <!-- Laser horizon bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M39,26 L69,26 L67,28.8 L41,28.8 Z" />
+
+    <!-- Beveled keycap outline -->
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="3.2"
+        android:strokeLineJoin="miter"
+        android:pathData="M35,33 L73,33 L79,39 L79,71 L73,77 L35,77 L29,71 L29,39 Z" />
+
+    <!-- Lower keycap accent bar -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M38.5,71.6 L69.5,71.6 L67.8,74 L40.2,74 Z" />
+
+    <!-- Geometric 'R' monogram -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M41.5,42 L55.5,42 C60.2,42 63.2,44.9 63.2,48.9 C63.2,52.6 60.4,55.3 56.2,55.8 L46.6,55.8 L46.6,64 L41.5,64 Z M46.6,46.4 L46.6,51.6 L54.8,51.6 C56.9,51.6 58.2,50.5 58.2,49 C58.2,47.5 56.9,46.4 54.8,46.4 Z" />
+
+    <!-- 'R' kick leg -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M52,55 L57.8,55 L64.2,64 L58.2,64 Z" />
+
+    <!-- Terminal cursor block -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M65.8,59.8 L70.8,59.8 L70.8,64 L65.8,64 Z" />
+</vector>
