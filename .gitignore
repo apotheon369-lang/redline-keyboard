@@ -6,3 +6,5 @@ dist/
 serve_apk.py
 .DS_Store
 *.class
+__pycache__/
+*.pyc

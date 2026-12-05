@@ -4,10 +4,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
-import android.graphics.ColorMatrix;
-import android.graphics.ColorMatrixColorFilter;
 import android.graphics.LightingColorFilter;
 import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffColorFilter;
 import android.graphics.Rect;
@@ -24,13 +23,14 @@ import java.util.Random;
  *
  * Parallax starfield, four enemy kinds with elite variants and wave-scaled movement patterns, an
  * 18-boss escalating gauntlet (boss every 3rd wave, 3 HP phases, telegraphed volleys, spiral streams
- * and gap beams on later bosses), a LIGHT BLADE combo system with FOCUS CRYSTAL sockets, and ELDER
- * MOSS's REFIT shop between sectors.
+ * and gap beams on later bosses, plus one telegraphed SIGNATURE attack per boss and a 1.5x glowing weak
+ * point), a LIGHT BLADE combo system with FOCUS CRYSTAL sockets, and ELDER MOSS's REFIT shop.
  *
- * Zero per-frame allocations: fixed-size pools with swap-remove, static lookup tables, sprites baked
- * once from {@link SideScrollerArt} String[] grids into integer-scaled bitmaps (plus white hit-flash
- * masks), colour filters built once in the constructor, HUD digits written into char buffers. Strings
- * are only built at event time (wave start, shop refresh).
+ * Zero per-frame allocations: fixed-size pools with swap-remove (shots, enemies, signature hazards),
+ * static lookup tables, 2-frame sprites baked once from {@link SideScrollerArt} String[] grids into
+ * integer-scaled bitmaps (plus white hit-flash masks); only the boss in play is baked from
+ * {@link SideScrollerBossArt} (lazily, when it spawns). HUD digits are written into char buffers and
+ * strings are only built at event time (wave start, shop refresh).
  */
 public final class RedlineSideScrollerGame {
 
@@ -79,13 +79,23 @@ public final class RedlineSideScrollerGame {
 
     // ---------------------------------------------------------------- sprites
     private static final int S_PLAYER = 0, S_FIGHTER = 1, S_DRONE = 2, S_LANCER = 3, S_DROID = 4, S_SAGE = 5,
-            S_BPLAYER = 6, S_BENEMY = 7, S_PSHIELD = 8, S_PWEAPON = 9, S_BOSS1 = 10, S_BOSS2 = 11, S_BOSS3 = 12;
-    private static final int SPRITE_COUNT = 13;
+            S_BPLAYER = 6, S_BENEMY = 7, S_PSHIELD = 8, S_PWEAPON = 9,
+            S_PLAYER_B = 10, S_FIGHTER_B = 11, S_DRONE_B = 12, S_LANCER_B = 13, S_DROID_B = 14, S_SAGE_B = 15,
+            S_PSHIELD_B = 16, S_PWEAPON_B = 17;
+    private static final int SPRITE_COUNT = 18;
     private static final String[][] SPRITES = new String[SPRITE_COUNT][];
-    /** Ships are authored nose-right; enemies and bosses are baked mirrored so they face left. */
+    /** Ships are authored nose-right; enemies are baked mirrored so they face left. */
     private static final boolean[] MIRROR = {
-            false, true, true, true, true, false, false, false, false, false, true, true, true
+            false, true, true, true, true, false, false, false, false, false,
+            false, true, true, true, true, false, false, false
     };
+    /** Second animation frame for each sprite (-1 = static). */
+    private static final int[] ALT = {
+            S_PLAYER_B, S_FIGHTER_B, S_DRONE_B, S_LANCER_B, S_DROID_B, S_SAGE_B, -1, -1, S_PSHIELD_B, S_PWEAPON_B,
+            -1, -1, -1, -1, -1, -1, -1, -1
+    };
+    /** Regular sprite frame rate (frames per second, ~0.18 s per frame). */
+    private static final float ANIM_FPS = 5.5f;
     private static final int[] SW = new int[SPRITE_COUNT];
     private static final int[] SH = new int[SPRITE_COUNT];
     static {
@@ -99,9 +109,14 @@ public final class RedlineSideScrollerGame {
         SPRITES[S_BENEMY] = SideScrollerArt.BULLET_ENEMY;
         SPRITES[S_PSHIELD] = SideScrollerArt.PICKUP_SHIELD;
         SPRITES[S_PWEAPON] = SideScrollerArt.PICKUP_WEAPON;
-        SPRITES[S_BOSS1] = SideScrollerArt.BOSS_HULL_1;
-        SPRITES[S_BOSS2] = SideScrollerArt.BOSS_HULL_2;
-        SPRITES[S_BOSS3] = SideScrollerArt.BOSS_HULL_3;
+        SPRITES[S_PLAYER_B] = SideScrollerArt.PLAYER_B;
+        SPRITES[S_FIGHTER_B] = SideScrollerArt.ENEMY_FIGHTER_B;
+        SPRITES[S_DRONE_B] = SideScrollerArt.ENEMY_DRONE_B;
+        SPRITES[S_LANCER_B] = SideScrollerArt.ENEMY_LANCER_B;
+        SPRITES[S_DROID_B] = SideScrollerArt.ENEMY_DROID_B;
+        SPRITES[S_SAGE_B] = SideScrollerArt.ELDER_SAGE_B;
+        SPRITES[S_PSHIELD_B] = SideScrollerArt.PICKUP_SHIELD_B;
+        SPRITES[S_PWEAPON_B] = SideScrollerArt.PICKUP_WEAPON_B;
         for (int i = 0; i < SPRITE_COUNT; i++) {
             String[] rows = SPRITES[i];
             int w = 1;
@@ -185,6 +200,89 @@ public final class RedlineSideScrollerGame {
     private static final float TELEGRAPH = 0.35f;
     private static final float BEAM_GAP = 38f;
     private static final float BOSS_DEATH_TIME = 1.2f;
+    /** Per-boss pixel size, read from the authored art (both frames share a size). */
+    private static final int[] BOSS_W = new int[BOSS_COUNT];
+    private static final int[] BOSS_H = new int[BOSS_COUNT];
+    static {
+        for (int i = 0; i < BOSS_COUNT; i++) {
+            int w = 1, h = 1;
+            if (i < SideScrollerBossArt.BOSSES.length) {
+                String[][] frames = SideScrollerBossArt.BOSSES[i];
+                for (int f = 0; f < frames.length; f++) {
+                    h = Math.max(h, frames[f].length);
+                    for (int r = 0; r < frames[f].length; r++) w = Math.max(w, frames[f][r].length());
+                }
+            }
+            BOSS_W[i] = w;
+            BOSS_H[i] = h;
+        }
+    }
+    /** Boss animation frame rate (0.25 s per frame). */
+    private static final float BOSS_FPS = 4f;
+    private static final float WEAK_MULT = 1.5f, LIT_MULT = 2f;
+    // signature attack state machine
+    private static final int SIG_IDLE = 0, SIG_TELE = 1, SIG_ACT = 2, SIG_RECOVER = 3;
+    /** Telegraph length of each boss's signature (seconds). */
+    private static final float[] SIG_TELE_T = {
+            0.5f, 0.4f, 0.5f, 0.6f, 0.6f, 0.4f, 0.5f, 0.7f, 0.6f, 0.7f, 0.5f, 0.5f, 0.5f, 0.5f, 0.5f, 1.5f, 0.35f, 0.6f
+    };
+    private static final int B_CLAMPER = 0, B_BUG = 1, B_INTERCEPTOR = 2, B_QUEEN = 3, B_KRAKEN = 4, B_TYRANT = 5,
+            B_EYE = 6, B_HUNTER = 7, B_TRIPOD = 8, B_BRAIN = 9, B_MATRIARCH = 10, B_LEVIATHAN = 11,
+            B_WEDGE = 12, B_CUBE = 13, B_MOTHERSHIP = 14, B_MOON = 15, B_SERAPH = 16, B_DREAMER = 17;
+    private static final float BUG_LUNGE = 34f;
+    /** VOID EYE iris / pupil radius as multiples of the authored weak-point radius. */
+    private static final float EYE_IRIS = 2.4f, EYE_PUPIL = 1.05f;
+    private static final float STRAFE_GAP = 30f;
+    private static final float LEV_COL_W = 26f;
+    private static final float PUDDLE_HW = 15f, PUDDLE_DEPTH = 12f;
+    private static final String[] COUNTDOWN = {"1", "2", "3"};
+    private static final String TXT_SCRAMBLED = "SCRAMBLED", TXT_CLAMPED = "CLAMPED", TXT_PARRY = "PARRY!";
+
+    // ---------------------------------------------------------------- hazards (signature entities)
+    private static final int MAX_HZ = 24;
+    private static final int HZ_EGG = 0, HZ_GLOB = 1, HZ_PUDDLE = 2, HZ_CUBE = 3, HZ_SAUCER = 4, HZ_ROCK = 5;
+    private static final float[] HZ_RADIUS = {5f, 3f, 0f, 6f, 7f, 6f};
+    private static final int[] HZ_SCORE = {60, 0, 0, 300, 250, 80};
+
+    // ---------------------------------------------------------------- incantations (Sith Sanctum scripts)
+    private static final String SERAPH_CALL = KeyboardLayouts.transliterate(
+            KeyboardLayouts.SCRIPT_ENOCHIAN, "zacar ca od zamran");
+    private static final String DREAMER_CALL = KeyboardLayouts.transliterate(
+            KeyboardLayouts.SCRIPT_RLYEH, "ph'nglui mglw'nafh cthulhu r'lyeh wgah'nagl fhtagn");
+    /** Single R'lyehian glyphs (one code point each) used as THE DREAMER's drifting bullets. */
+    private static final String[] DREAM_GLYPHS;
+    static {
+        String src = DREAMER_CALL;
+        int n = 0;
+        for (int i = 0; i < src.length(); i = src.offsetByCodePoints(i, 1)) {
+            if (!Character.isWhitespace(src.codePointAt(i))) n++;
+        }
+        DREAM_GLYPHS = new String[Math.max(1, n)];
+        DREAM_GLYPHS[0] = "*";
+        int k = 0;
+        for (int i = 0; i < src.length(); i = src.offsetByCodePoints(i, 1)) {
+            int cp = src.codePointAt(i);
+            if (Character.isWhitespace(cp)) continue;
+            DREAM_GLYPHS[k++] = new String(Character.toChars(cp));
+        }
+    }
+
+    // extended sprite palette, shared with the art so primitives match the sprites
+    private static final int C_VOID = SideScrollerArt.color('v');
+    private static final int C_LIME = SideScrollerArt.color('l');
+    private static final int C_LIME_D = SideScrollerArt.color('L');
+    private static final int C_MAGENTA = SideScrollerArt.color('m');
+    private static final int C_MAGENTA_D = SideScrollerArt.color('M');
+    private static final int C_TAN = SideScrollerArt.color('n');
+    private static final int C_TAN_D = SideScrollerArt.color('N');
+    private static final int C_TEAL = SideScrollerArt.color('t');
+    private static final int C_TEAL_D = SideScrollerArt.color('T');
+    private static final int C_STEEL = SideScrollerArt.color('d');
+    private static final int C_STEEL_D = SideScrollerArt.color('D');
+    private static final int C_EMBER = SideScrollerArt.color('H');
+    private static final int C_HOT = SideScrollerArt.color('h');
+    private static final int C_BONE = SideScrollerArt.color('z');
+    private static final int C_IRIS = SideScrollerArt.color('E');
 
     // ---------------------------------------------------------------- HUD strings (pre-built)
     private static final String[] GUN_LABELS = {"GUN LV0", "GUN LV1", "GUN LV2", "GUN LV3"};
@@ -210,11 +308,11 @@ public final class RedlineSideScrollerGame {
     private static final class Enemy {
         int kind, pat, cstate, lastSwing, lastWave, burstLeft;
         boolean elite, entering;
-        float x, y, vx, vy, hp, t, fireT, flash, diveT, baseY, phase, ctimer, kvx, burstT, speed;
+        float x, y, vx, vy, hp, t, fireT, flash, diveT, baseY, phase, ctimer, kvx, burstT, speed, anim;
     }
 
     private static final class Pickup {
-        float x, y, vx;
+        float x, y, vx, anim;
         int kind, value; // 0 shield, 1 weapon, 2 focus crystal shard
     }
 
@@ -226,6 +324,12 @@ public final class RedlineSideScrollerGame {
     private static final class Ring {
         float x, y, r, maxR, life, max;
         int color;
+    }
+
+    /** Boss signature entities: brood eggs, acid globs/puddles, mini-cubes, mini-saucers, orbiting rocks. */
+    private static final class Hazard {
+        int kind, lastSwing, lastWave;
+        float x, y, vx, vy, t, life, hp, ang, rad, spin, fire, flash, sx, sy, tx, ty;
     }
 
     private static final class Btn {
@@ -240,7 +344,8 @@ public final class RedlineSideScrollerGame {
     private final Paint fill = new Paint();
     private final Paint sprite = new Paint();
     private final Paint bossPaint = new Paint();
-    private final Paint titleBossPaint = new Paint();
+    private final Paint glyphFont = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Path fanPath = new Path();
     private final Paint elitePaint = new Paint();
     private final Paint warnPaint = new Paint();
     private final Paint font = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -249,7 +354,7 @@ public final class RedlineSideScrollerGame {
     private final Rect bounds = new Rect();
     private final RectF dst = new RectF();
     private final RectF arc = new RectF();
-    private final ColorMatrixColorFilter[] bossFilters = new ColorMatrixColorFilter[BOSS_COUNT];
+    private Typeface enochianFace, rlyehFace;
     private float capRatio = 0.75f;
     private final float density;
 
@@ -265,6 +370,8 @@ public final class RedlineSideScrollerGame {
     private int particleCount;
     private final Ring[] rings = new Ring[MAX_RINGS];
     private int ringCount;
+    private final Hazard[] hazards = new Hazard[MAX_HZ];
+    private int hazardCount;
     private final float[] starX = new float[STAR_COUNT];
     private final float[] starY = new float[STAR_COUNT];
     private final int[] starLayer = new int[STAR_COUNT];
@@ -284,6 +391,11 @@ public final class RedlineSideScrollerGame {
     private final Bitmap[] bmp = new Bitmap[SPRITE_COUNT];
     private final Bitmap[] flashBmp = new Bitmap[SPRITE_COUNT];
     private int bakedScale;
+    // the current boss only (2 frames + flash masks + DREAMER open eyes), baked lazily per boss
+    private final Bitmap[] bossBmp = new Bitmap[2];
+    private final Bitmap[] bossFlashBmp = new Bitmap[2];
+    private Bitmap bossEyesBmp;
+    private int bossArtIdx = -1, bossArtScale, bossWantIdx;
 
     // layout
     private float originX, originY, unit = 1f;
@@ -330,8 +442,21 @@ public final class RedlineSideScrollerGame {
 
     // boss
     private boolean bossActive, bossDying;
-    private int bossIdx, bossSpr, bossPhase, bossPendingAtk = ATK_NONE, bossVolley, bossLastSwing, bossLastWave;
-    private float bossX, bossY, bossHp, bossMaxHp, bossT, bossFireT, bossFlash, bossScale, bossKx;
+    private int bossIdx, bossPhase, bossPendingAtk = ATK_NONE, bossVolley, bossLastSwing, bossLastWave;
+    private int bossW = 34, bossH = 20;
+    private float bossX, bossY, bossHp, bossMaxHp, bossT, bossFireT, bossFlash, bossKx, bossHomeX;
+    // weak point in world space (recomputed from SideScrollerBossArt.WEAK_POINTS, mirrored)
+    private float wpX, wpY, wpR, eyeX, eyeY;
+    // signature attack
+    private int sigState = SIG_IDLE, sigN, sigCount;
+    private boolean sigAlt, sigParried;
+    private float sigT, sigFire, sigX, sigY, sigA, sigB, sigGap, sigLen;
+    private float cloakA = 1f, parryT, sigAng;
+    private int litHead;
+    private float litT;
+    private final float[] dotX = new float[3], dotY = new float[3];
+    // player status effects from signatures
+    private float latchT, scrambleT, pullT, pullAng, pullHalf, pullSpd;
     private float bossWarnT, bossStreamT, bossStreamFire, bossStreamCd, bossDeathT, bossBoomT;
     private boolean beamActive;
     private float beamX, beamGapY, beamCd, beamTeleX;
@@ -370,6 +495,7 @@ public final class RedlineSideScrollerGame {
         for (int i = 0; i < MAX_PK; i++) pickups[i] = new Pickup();
         for (int i = 0; i < MAX_PT; i++) particles[i] = new Particle();
         for (int i = 0; i < MAX_RINGS; i++) rings[i] = new Ring();
+        for (int i = 0; i < MAX_HZ; i++) hazards[i] = new Hazard();
         for (int i = 0; i < btns.length; i++) btns[i] = new Btn();
         int idx = 0;
         for (int layer = 0; layer < 3; layer++) {
@@ -381,12 +507,6 @@ public final class RedlineSideScrollerGame {
                 idx++;
             }
         }
-        // per-boss hue variants, built once (boss 0 keeps its native palette)
-        for (int i = 0; i < BOSS_COUNT; i++) {
-            int hue = (i * 41) % 360;
-            bossFilters[i] = hue == 0 ? null : new ColorMatrixColorFilter(hueMatrix(hue));
-        }
-        titleBossPaint.setColorFilter(new ColorMatrixColorFilter(hueMatrix(200)));
         elitePaint.setColorFilter(new LightingColorFilter(0xFFFFC860, 0x00302000));
         warnPaint.setColorFilter(new PorterDuffColorFilter(RED, PorterDuff.Mode.SRC_IN));
         Typeface tf;
@@ -396,10 +516,13 @@ public final class RedlineSideScrollerGame {
             tf = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
         }
         font.setTypeface(tf);
+        try { enochianFace = Typeface.createFromAsset(appContext.getAssets(), "fonts/SanctumEnochian.otf"); } catch (Throwable ignored) {}
+        try { rlyehFace = Typeface.createFromAsset(appContext.getAssets(), "fonts/SanctumRlyeh.otf"); } catch (Throwable ignored) {}
+        glyphFont.setTextAlign(Paint.Align.CENTER);
         font.setTextSize(100f);
         font.getTextBounds("H", 0, 1, bounds);
         if (bounds.height() > 0) capRatio = -bounds.top / 100f;
-        Paint[] pixelPaints = {sprite, bossPaint, titleBossPaint, elitePaint, warnPaint};
+        Paint[] pixelPaints = {sprite, bossPaint, elitePaint, warnPaint};
         for (Paint p : pixelPaints) {
             p.setFilterBitmap(false);
             p.setAntiAlias(false);
@@ -533,7 +656,9 @@ public final class RedlineSideScrollerGame {
                     float x = toLogicalX(event.getX(pi));
                     float y = toLogicalY(event.getY(pi));
                     targetX = clamp(targetX + (x - lastTX) * DRAG_GAIN, minX(), maxX());
-                    targetY = clamp(targetY + (y - lastTY) * DRAG_GAIN, minY(), maxY());
+                    float dy = (y - lastTY) * DRAG_GAIN;
+                    if (scrambleT > 0f) dy = -dy; // BRAIN BUG: vertical drag reversed
+                    targetY = clamp(targetY + dy, minY(), maxY());
                     lastTX = x;
                     lastTY = y;
                 }
@@ -645,7 +770,10 @@ public final class RedlineSideScrollerGame {
     private void setState(State next) {
         state = next;
         pressedBtn = 0;
-        if (next == State.TITLE) armT = 0.25f;
+        if (next == State.TITLE) {
+            armT = 0.25f;
+            bossWantIdx = titleBossIdx(); // the next boss to beat stands guard on the title
+        }
         else if (next == State.UPGRADE) armT = 0.45f;
         else if (next == State.OVER) armT = 0.7f;
         rebuildButtons();
@@ -682,6 +810,8 @@ public final class RedlineSideScrollerGame {
         bossDying = false;
         beamActive = false;
         bossPendingAtk = ATK_NONE;
+        hazardCount = 0;
+        clearSignature();
         pendingUpgradeDelay = 0f;
         bannerT = 0f;
         swingStage = 0;
@@ -706,6 +836,11 @@ public final class RedlineSideScrollerGame {
             for (int i = 0; i < pickupCount; i++) { pickups[i].x *= sx; pickups[i].y *= sy; }
             for (int i = 0; i < particleCount; i++) { particles[i].x *= sx; particles[i].y *= sy; }
             for (int i = 0; i < ringCount; i++) { rings[i].x *= sx; rings[i].y *= sy; }
+            for (int i = 0; i < hazardCount; i++) {
+                Hazard h = hazards[i];
+                h.x *= sx; h.y *= sy; h.sx *= sx; h.sy *= sy; h.tx *= sx; h.ty *= sy;
+            }
+            sigX *= sx; sigY *= sy; sigGap *= sy; bossHomeX *= sx;
             for (int i = 0; i < STAR_COUNT; i++) { starX[i] *= sx; starY[i] *= sy; }
             width = nw;
             height = nh;
@@ -922,9 +1057,10 @@ public final class RedlineSideScrollerGame {
         return playTop + 12f + row * (span / 4f);
     }
 
-    private void spawnEnemy(int kind, int row, int pat, boolean elite) {
-        if (enemyCount >= MAX_EN) return;
+    private Enemy spawnEnemy(int kind, int row, int pat, boolean elite) {
+        if (enemyCount >= MAX_EN) return null;
         Enemy e = enemies[enemyCount++];
+        e.anim = random.nextFloat(); // per-entity frame phase so swarms don't flap in sync
         e.kind = kind;
         e.pat = pat;
         e.elite = elite;
@@ -957,6 +1093,7 @@ public final class RedlineSideScrollerGame {
             e.vx = -10f;
             e.entering = true;
         }
+        return e;
     }
 
     private float fireRate(Enemy e) {
@@ -967,11 +1104,12 @@ public final class RedlineSideScrollerGame {
 
     private void spawnBoss(RedlineArcadeGame.Host host) {
         bossIdx = bossIndexFor(wave);
-        bossSpr = bossIdx < 6 ? S_BOSS1 : bossIdx < 12 ? S_BOSS2 : S_BOSS3;
-        bossScale = 1f + bossIdx * 0.045f;
-        bossPaint.setColorFilter(bossFilters[bossIdx]);
-        bossX = width + SW[bossSpr] * bossScale * 0.5f + 10f;
+        bossWantIdx = bossIdx; // ensureArt() bakes this boss (and frees the previous one) next frame
+        bossW = BOSS_W[bossIdx];
+        bossH = BOSS_H[bossIdx];
+        bossX = width + bossW * 0.5f + 10f;
         bossY = (playTop + playBot) * 0.5f;
+        bossHomeX = width - Math.max(66f, bossW * 0.5f + 10f);
         bossMaxHp = (55f + bossIdx * 20f) * diff;
         bossHp = bossMaxHp;
         bossT = 0f;
@@ -990,9 +1128,19 @@ public final class RedlineSideScrollerGame {
         bossLastWave = -1;
         bossDying = false;
         bossActive = true;
+        hazardCount = 0;
+        clearSignature();
+        sigCount = 0;
+        litHead = 0;
+        litT = 2.2f;
+        if (bossIdx == B_MOON) refillRocks();
         showBanner(BOSS_NAMES[bossIdx], BOSS_APPROACH[bossIdx]);
         sfx(host, 6);
         haptic(host, false);
+    }
+
+    private int titleBossIdx() {
+        return clampInt(bestWave / 3, 0, BOSS_COUNT - 1);
     }
 
     private void enterUpgrade() {
@@ -1150,6 +1298,10 @@ public final class RedlineSideScrollerGame {
         bossStopCd = Math.max(0f, bossStopCd - dt);
         muzzleT = Math.max(0f, muzzleT - dt);
         trailFadeT = Math.max(0f, trailFadeT - dt);
+        latchT = Math.max(0f, latchT - dt);
+        scrambleT = Math.max(0f, scrambleT - dt);
+        parryT = Math.max(0f, parryT - dt);
+        if (pullT > 0f) pullT = Math.max(0f, pullT - dt);
         recoil += (0f - recoil) * Math.min(1f, dt * 25f);
 
         if (pendingUpgradeDelay > 0f) {
@@ -1184,6 +1336,8 @@ public final class RedlineSideScrollerGame {
         if (!dead) {
             prevPy = py;
             float spd = odActive > 0f ? 420f : 300f;
+            if (latchT > 0f) spd *= 0.5f; // CLAMPER latched on
+            if (pullT > 0f && bossActive && !bossDying) applyPull(dt);
             float dx = targetX - px, dy = targetY - py;
             float d = (float) Math.sqrt(dx * dx + dy * dy);
             if (d > 0.01f) {
@@ -1250,6 +1404,7 @@ public final class RedlineSideScrollerGame {
 
         updateEnemies(dt);
         if (bossActive) updateBoss(dt, host);
+        updateHazards(dt, host);
 
         // ---- pickups (generous magnetism)
         for (int i = pickupCount - 1; i >= 0; i--) {
@@ -1502,16 +1657,37 @@ public final class RedlineSideScrollerGame {
             if (e.hp <= 0f) killEnemy(i, host);
         }
         if (bossActive && !bossDying && bossLastSwing != swingId) {
-            float hr = Math.max(SW[bossSpr], SH[bossSpr]) * 0.4f * bossScale;
+            float hr = Math.max(bossW, bossH) * 0.4f;
             if (arcTouches(bossX - pvx, bossY - pvy, hr, lo, hi)) {
                 bossLastSwing = swingId;
                 float dmg = swingDmg * mult;
-                bossHp -= dmg;
-                bossFlash = 1f;
+                computeWeakPoint(bossX, bossY);
+                boolean weak = arcTouches(wpX - pvx, wpY - pvy, wpR, lo, hi);
+                float rad = (float) Math.toRadians(swingAng);
+                float tipY = clamp(pvy + swingReach * (float) Math.sin(rad), bossY - bossH * 0.5f, bossY + bossH * 0.5f);
                 bossKx += 30f;
                 bladeHitFx(pvx + swingReach * 0.8f, pvy, dmg, host);
-                if (bossHp <= 0f) killBoss(host);
+                onBossBladed(host);
+                hitBoss(dmg, tipY, weak, host);
             }
+        }
+        if (bossActive && !bossDying && bossIdx == B_LEVIATHAN && levColumnLive()
+                && bossLastSwing != swingId && arcTouches(sigX - pvx, clamp(pvy, playTop, playBot) - pvy, LEV_COL_W * 0.5f, lo, hi)) {
+            bossLastSwing = swingId;
+            float dmg = swingDmg * mult;
+            bladeHitFx(sigX, pvy, dmg, host);
+            hitBoss(dmg, pvy, false, host);
+        }
+        for (int i = hazardCount - 1; i >= 0; i--) {
+            Hazard h = hazards[i];
+            if (!shootable(h) || h.lastSwing == swingId) continue;
+            if (!arcTouches(h.x - pvx, h.y - pvy, HZ_RADIUS[h.kind] + 1f, lo, hi)) continue;
+            h.lastSwing = swingId;
+            float dmg = swingDmg * mult;
+            h.hp -= dmg;
+            h.flash = 1f;
+            bladeHitFx(h.x, h.y, dmg * 0.5f, host);
+            if (h.hp <= 0f) killHazard(i, true, host);
         }
         if (crystal == C_AMETHYST) {
             for (int j = eShotCount - 1; j >= 0; j--) {
@@ -1562,8 +1738,8 @@ public final class RedlineSideScrollerGame {
         bossT += dt;
         bossFlash = Math.max(0f, bossFlash - dt * 8f);
         bossKx -= bossKx * Math.min(1f, dt * 10f);
-        float halfW = SW[bossSpr] * bossScale * 0.5f;
-        float halfH = SH[bossSpr] * bossScale * 0.5f;
+        float halfW = bossW * 0.5f;
+        float halfH = bossH * 0.5f;
         if (bossDying) {
             bossDeathT -= dt;
             bossBoomT -= dt;
@@ -1581,13 +1757,17 @@ public final class RedlineSideScrollerGame {
             if (bossDeathT <= 0f) finishBoss(host);
             return;
         }
-        float tx = width - Math.max(66f * bossScale, halfW + 10f);
-        if (bossX > tx) bossX = Math.max(tx, bossX - 40f * dt);
-        else bossX = tx;
-        bossY += (float) Math.sin(bossT * 0.8f) * 22f * dt;
-        float lo = playTop + halfH + 4f, hi = playBot - halfH - 4f;
-        if (lo > hi) { float m = (playTop + playBot) * 0.5f; lo = m; hi = m; }
-        bossY = clamp(bossY, lo, hi);
+        float tx = width - Math.max(66f, halfW + 10f);
+        bossHomeX = tx;
+        boolean entering = sigState == SIG_IDLE && bossX > tx + 2f;
+        if (!sigHoldsBoss()) {
+            if (bossX > tx) bossX = Math.max(tx, bossX - 40f * dt);
+            else if (bossX < tx) bossX = Math.min(tx, bossX + 150f * dt);
+            bossY += (float) Math.sin(bossT * 0.8f) * 22f * dt;
+            float lo = playTop + halfH + 4f, hi = playBot - halfH - 4f;
+            if (lo > hi) { float m = (playTop + playBot) * 0.5f; lo = m; hi = m; }
+            bossY = clamp(bossY, lo, hi);
+        }
 
         float frac = bossHp / bossMaxHp;
         int phase = frac > 0.66f ? 0 : frac > 0.33f ? 1 : 2;
@@ -1597,8 +1777,15 @@ public final class RedlineSideScrollerGame {
             addRing(bossX, bossY, halfW * 1.6f, 0.45f, VIOLET);
             shake(0.3f, 3f);
             haptic(host, false);
+            onPhaseBreak(phase);
         }
-        if (bossX > tx + 2f) return; // still entering
+        if (entering) return; // still entering
+
+        if (bossIdx == B_TYRANT && sigState == SIG_IDLE) {
+            litT -= dt;
+            if (litT <= 0f) { litHead ^= 1; litT = 2.2f - 0.4f * bossPhase; }
+        }
+        if (sigState != SIG_IDLE) updateSignature(dt, halfW, halfH, host);
 
         if (bossWarnT > 0f) {
             bossWarnT -= dt;
@@ -1626,16 +1813,17 @@ public final class RedlineSideScrollerGame {
             beamX -= 130f * dt;
             if (beamX < -6f) beamActive = false;
         }
+        boolean idle = sigState == SIG_IDLE;
         if (bossIdx >= 6 && bossPhase >= 1 && bossStreamT <= 0f) {
             bossStreamCd -= dt;
-            if (bossStreamCd <= 0f && bossPendingAtk == ATK_NONE) {
+            if (bossStreamCd <= 0f && bossPendingAtk == ATK_NONE && idle) {
                 telegraph(ATK_STREAM, TELEGRAPH);
                 bossStreamCd = 3.4f;
             }
         }
         if (bossIdx >= 12 && bossPhase >= 1 && !beamActive) {
             beamCd -= dt;
-            if (beamCd <= 0f && bossPendingAtk == ATK_NONE) {
+            if (beamCd <= 0f && bossPendingAtk == ATK_NONE && idle) {
                 beamGapY = rnd(playTop + BEAM_GAP * 0.5f + 4f, playBot - BEAM_GAP * 0.5f - 4f);
                 beamTeleX = bossX - halfW * 0.6f;
                 telegraph(ATK_BEAM, 0.5f);
@@ -1643,10 +1831,15 @@ public final class RedlineSideScrollerGame {
             }
         }
         bossFireT -= dt;
-        if (bossFireT <= 0f && bossPendingAtk == ATK_NONE) {
+        if (bossFireT <= 0f && bossPendingAtk == ATK_NONE && idle) {
             bossVolley++;
-            if (bossPhase == 0) bossPerform(ATK_TRIPLE, halfW);
-            else if (bossPhase == 1) {
+            // the boss's signature move replaces every 3rd volley (every 2nd once wounded)
+            int every = bossPhase == 0 ? 3 : 2;
+            if (bossVolley % every == 0 && canStartSignature()) {
+                startSignature(halfW, halfH);
+            } else if (bossPhase == 0) {
+                bossPerform(ATK_TRIPLE, halfW);
+            } else if (bossPhase == 1) {
                 if ((bossVolley & 1) == 0) telegraph(ATK_FAN, TELEGRAPH);
                 else bossPerform(ATK_TRIPLE, halfW);
             } else {
@@ -1654,6 +1847,821 @@ public final class RedlineSideScrollerGame {
             }
             float base = bossPhase == 2 ? 0.6f : bossPhase == 1 ? 0.75f : 0.95f;
             bossFireT = base * (1f - Math.min(0.3f, bossIdx * 0.015f)) / Math.min(1.6f, fireDiv);
+        }
+    }
+
+    // ---------------------------------------------------------------- boss weak point & damage
+
+    /** World-space weak point of the current boss drawn centred at (cx, cy); the art is mirrored, so fx -> 1-fx. */
+    private void computeWeakPoint(float cx, float cy) {
+        float[][] wps = SideScrollerBossArt.WEAK_POINTS;
+        float[] w = bossIdx < wps.length ? wps[bossIdx] : null;
+        if (w == null || w.length < 3) {
+            wpX = cx;
+            wpY = cy;
+            wpR = bossH * 0.1f;
+            return;
+        }
+        float fy = (bossIdx == B_TYRANT && litHead == 1) ? 1f - w[1] : w[1];
+        wpX = cx + (0.5f - w[0]) * bossW;
+        wpY = cy + (fy - 0.5f) * bossH;
+        wpR = Math.max(2f, w[2] * bossH);
+        eyeX = wpX;
+        eyeY = wpY;
+        if (bossIdx == B_EYE) {
+            // VOID EYE: the weak point is the pupil, which tracks the ship inside the iris
+            float dx = px - wpX, dy = py - wpY;
+            float d = (float) Math.sqrt(dx * dx + dy * dy);
+            float reach = wpR * (EYE_IRIS - EYE_PUPIL);
+            if (d > 0.01f) { wpX += dx / d * reach; wpY += dy / d * reach; }
+            wpR *= EYE_PUPIL;
+        }
+    }
+
+    /** THE DREAMER's eyes only count once they open (phase 2+). */
+    private boolean weakActive() {
+        return bossIdx != B_DREAMER || bossPhase >= 1;
+    }
+
+    /** All boss damage funnels through here: weak point 1.5x, TWIN TYRANT lit head 2x. */
+    private void hitBoss(float dmg, float hy, boolean weak, RedlineArcadeGame.Host host) {
+        float m = 1f;
+        if (bossIdx == B_TYRANT) {
+            boolean upper = hy < bossY;
+            if (upper == (litHead == 0)) m = LIT_MULT;
+        } else if (weak && weakActive()) {
+            m = WEAK_MULT;
+        }
+        if (m > 1f) {
+            burst(wpX, wpY, GOLD, 4, 55f);
+            burst(wpX, wpY, WHITE, 1, 30f);
+        }
+        bossHp -= dmg * m;
+        bossFlash = 1f;
+        if (bossHp <= 0f) killBoss(host);
+    }
+
+    /** Blade-specific boss reactions: break a CLAMPER latch, parry a WARRIOR BUG swing. */
+    private void onBossBladed(RedlineArcadeGame.Host host) {
+        if (latchT > 0f) {
+            latchT = 0f;
+            addRing(px, py, 22f, 0.3f, CYAN);
+            burst(px, py, CYAN, 8, 70f);
+        }
+        if (bossIdx == B_BUG && sigState == SIG_ACT && !sigParried) {
+            sigParried = true;
+            sigState = SIG_RECOVER;
+            sigT = 0f;
+            bossKx += 140f;
+            parryT = 0.7f;
+            computeWeakPoint(bossX, bossY);
+            addRing(wpX, wpY, 30f, 0.35f, GOLD);
+            burst(wpX, wpY, GOLD, 16, 100f);
+            hitstopT = Math.max(hitstopT, 0.09f);
+            gainOverdrive(12f);
+            haptic(host, false);
+        }
+    }
+
+    // ---------------------------------------------------------------- boss signature attacks
+
+    private boolean canStartSignature() {
+        return bossStreamT <= 0f && !beamActive && bossWarnT <= 0f && scrambleT <= 0f && pullT <= 0f;
+    }
+
+    private void clearSignature() {
+        sigState = SIG_IDLE;
+        sigT = 0f;
+        sigParried = false;
+        latchT = 0f;
+        scrambleT = 0f;
+        pullT = 0f;
+        parryT = 0f;
+        cloakA = 1f;
+    }
+
+    private void endSignature() {
+        sigState = SIG_IDLE;
+        sigT = 0f;
+        pullT = 0f;
+        cloakA = 1f;
+        bossFireT = Math.max(bossFireT, 0.55f);
+    }
+
+    /** Moves from telegraph to the active part once the tell has played; true on the transition frame. */
+    private boolean teleDone(float tele) {
+        if (sigState != SIG_TELE || sigT < tele) return false;
+        sigState = SIG_ACT;
+        sigT = 0f;
+        sigN = 0;
+        sigFire = 0f;
+        return true;
+    }
+
+    /** Bosses whose signature moves the hull itself (normal hover is suspended meanwhile). */
+    private boolean sigHoldsBoss() {
+        if (sigState == SIG_IDLE) return false;
+        switch (bossIdx) {
+            case B_CLAMPER: case B_BUG: case B_INTERCEPTOR: case B_HUNTER: case B_LEVIATHAN:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private float approach(float v, float target, float step) {
+        return v < target ? Math.min(target, v + step) : Math.max(target, v - step);
+    }
+
+    private void startSignature(float halfW, float halfH) {
+        sigState = SIG_TELE;
+        sigT = 0f;
+        sigN = 0;
+        sigFire = 0f;
+        sigParried = false;
+        sigCount++;
+        sigAlt = bossIdx == B_DREAMER && bossPhase >= 2 && (sigCount & 1) == 0;
+        computeWeakPoint(bossX, bossY);
+        int ph = bossPhase;
+        switch (bossIdx) {
+            case B_CLAMPER:
+                sigY = bossY;
+                break;
+            case B_BUG:
+                sigA = 30f + 4f * ph;                       // swing radius
+                sigX = bossX - halfW * 0.5f - BUG_LUNGE;    // zone centre at full lunge
+                sigY = bossY;
+                break;
+            case B_INTERCEPTOR:
+                sigX = clamp(px + 80f, width * 0.45f, bossHomeX);
+                sigA = playTop + halfH + 2f;
+                sigB = Math.max(sigA + STRAFE_GAP * 2f + 4f, playBot - halfH - 2f);
+                sigGap = rnd(sigA + STRAFE_GAP, sigB - STRAFE_GAP);
+                break;
+            case B_KRAKEN:
+                sigA = (playBot - playTop) * (0.27f + 0.03f * ph); // strip height (top and bottom)
+                sigX = bossX;
+                break;
+            case B_HUNTER:
+                sigY = rnd(playTop + halfH + 4f, playBot - halfH - 4f);
+                break;
+            case B_TRIPOD:
+                sigA = (float) Math.toRadians(-38.0);       // slope angles: top -> bottom
+                sigB = (float) Math.toRadians(38.0);
+                sigAng = sigA;
+                sigLen = Math.max(60f, wpX - width * (0.30f - 0.04f * ph));
+                break;
+            case B_LEVIATHAN:
+                sigY = bossY;
+                break;
+            case B_WEDGE:
+                sigA = 36f - 3f * ph;                        // wall gap height
+                sigGap = rnd(playTop + sigA * 0.5f + 8f, playBot - sigA * 0.5f - 8f);
+                break;
+            case B_CUBE:
+                sigA = 36f;
+                sigGap = rnd(playTop + sigA * 0.5f + 8f, playBot - sigA * 0.5f - 8f);
+                break;
+            case B_MOON:
+                sigA = 28f - 3f * ph;                        // the one narrow safe gap
+                sigGap = rnd(playTop + 22f, playBot - 22f);
+                break;
+            case B_DREAMER:
+                if (sigAlt) sigGap = rnd(playTop + (playBot - playTop) * 0.3f, playBot - (playBot - playTop) * 0.3f);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void updateSignature(float dt, float halfW, float halfH, RedlineArcadeGame.Host host) {
+        sigT += dt;
+        float tele = SIG_TELE_T[bossIdx];
+        int ph = bossPhase;
+        computeWeakPoint(bossX, bossY);
+        switch (bossIdx) {
+            case B_CLAMPER: // LATCH: crouch, then dash straight across its row
+                bossY = sigY;
+                if (sigState == SIG_TELE) {
+                    teleDone(tele);
+                } else if (sigState == SIG_ACT) {
+                    bossX -= (230f + 45f * ph) * dt;
+                    if (bossX < halfW + 4f) { sigState = SIG_RECOVER; sigT = 0f; }
+                } else {
+                    bossX = approach(bossX, bossHomeX, 170f * dt);
+                    if (bossX == bossHomeX) endSignature();
+                }
+                break;
+            case B_BUG: // SCYTHE SURGE: shown arc, lunge + swing, pull back
+                bossY = sigY;
+                if (sigState == SIG_TELE) {
+                    teleDone(tele);
+                } else if (sigState == SIG_ACT) {
+                    float u = Math.min(1f, sigT / 0.25f);
+                    float inv = 1f - u;
+                    bossX = bossHomeX - BUG_LUNGE * (1f - inv * inv);
+                    if (u >= 1f) { sigState = SIG_RECOVER; sigT = 0f; }
+                } else {
+                    bossX = approach(bossX, bossHomeX, 110f * dt);
+                    if (bossX == bossHomeX) endSignature();
+                }
+                break;
+            case B_INTERCEPTOR: // STRAFE RUN along the shown path
+                if (sigState == SIG_TELE) {
+                    float k = Math.min(1f, dt * 7f);
+                    bossX += (sigX - bossX) * k;
+                    bossY += (sigA - bossY) * k;
+                    if (teleDone(tele)) { bossX = sigX; bossY = sigA; }
+                } else if (sigState == SIG_ACT) {
+                    bossX = sigX;
+                    bossY += (sigB - sigA) / (1.0f - 0.1f * ph) * dt;
+                    sigFire -= dt;
+                    if (sigFire <= 0f) {
+                        sigFire = 0.1f - 0.012f * ph;
+                        if (Math.abs(bossY - sigGap) > STRAFE_GAP * 0.5f) {
+                            spawnEShot(bossX - halfW * 0.6f, bossY, -135f * bulletMul, 0f, 10f);
+                        }
+                    }
+                    if (bossY >= sigB) { sigState = SIG_RECOVER; sigT = 0f; }
+                } else {
+                    float k = Math.min(1f, dt * 5f);
+                    bossX += (bossHomeX - bossX) * k;
+                    bossY += ((playTop + playBot) * 0.5f - bossY) * k;
+                    if (Math.abs(bossX - bossHomeX) < 1.5f) { bossX = bossHomeX; endSignature(); }
+                }
+                break;
+            case B_QUEEN: // BROOD: fast sac pulse, then 4 eggs
+                if (sigN == 0 || (sigN == 1 && sigT >= 0.3f)) {
+                    sigN++;
+                    addRing(wpX, wpY, 26f, 0.3f, C_MAGENTA);
+                }
+                if (teleDone(tele)) {
+                    int n = 4 + (ph >= 2 ? 1 : 0);
+                    for (int i = 0; i < n; i++) {
+                        Hazard h = addHazard(HZ_EGG, wpX, wpY);
+                        if (h == null) break;
+                        float o = i - (n - 1) * 0.5f;
+                        h.vx = -45f;
+                        h.vy = o * 26f;
+                        h.life = 2.5f;
+                        h.hp = 2f * diff + ph;
+                    }
+                    burst(wpX, wpY, C_MAGENTA, 12, 70f);
+                    endSignature();
+                }
+                break;
+            case B_KRAKEN: // TENTACLE SWEEP: edge strips glow, bars slam across them
+                if (sigState == SIG_TELE) {
+                    if (teleDone(tele)) shake(0.25f, 3f);
+                } else {
+                    float start = bossX - halfW * 0.3f;
+                    if (sigT < 0.2f) sigX = start - (start + 8f) * (sigT / 0.2f);
+                    else if (sigT < 0.6f) sigX = -8f;
+                    else sigX = -8f + (start + 8f) * Math.min(1f, (sigT - 0.6f) / 0.3f);
+                    if (sigT >= 0.9f) endSignature();
+                }
+                break;
+            case B_TYRANT: // CROSSFIRE: lit head fires an aimed stream, then the other head lights
+                if (sigState == SIG_TELE) {
+                    teleDone(tele);
+                } else {
+                    sigFire -= dt;
+                    if (sigFire <= 0f) {
+                        sigFire = 0.11f - 0.015f * ph;
+                        double a = Math.atan2(py - wpY, px - wpX) + Math.sin(bossT * 9.0) * 0.12;
+                        float spd = 105f * bulletMul;
+                        spawnEShot(wpX, wpY, (float) (Math.cos(a) * spd), (float) (Math.sin(a) * spd), 10f);
+                    }
+                    if (sigT >= 1.3f) {
+                        litHead ^= 1;
+                        litT = 2.2f - 0.4f * ph;
+                        endSignature();
+                    }
+                }
+                break;
+            case B_EYE: // GAZE: lid closes, snaps open, violet cone pulls while slow orbs fire
+                if (sigState == SIG_TELE) {
+                    if (teleDone(tele)) {
+                        pullT = 2f;
+                        pullAng = (float) Math.atan2(py - wpY, px - wpX);
+                        pullHalf = 0.33f;
+                        pullSpd = 34f + 8f * ph;
+                        sigFire = 0.3f;
+                        addRing(wpX, wpY, 24f, 0.25f, VIOLET);
+                    }
+                } else {
+                    sigFire -= dt;
+                    if (sigFire <= 0f) {
+                        sigFire = 0.45f - 0.07f * ph;
+                        fireEnemyShot(wpX, wpY, 55f * bulletMul, 1, 0f, 10f);
+                    }
+                    if (sigT >= 2f) endSignature();
+                }
+                break;
+            case B_HUNTER: // CLOAK & MARK
+                if (sigState == SIG_TELE) {
+                    cloakA = Math.max(0.15f, 1f - sigT / 0.3f * 0.85f);
+                    if (sigT > 0.3f) bossY += (sigY - bossY) * Math.min(1f, dt * 9f);
+                    teleDone(tele);
+                } else if (sigState == SIG_ACT) {
+                    if (sigT < 0.36f) { sigX = px; sigGap = py; } // dots track, then lock for the last 0.24 s
+                    float u = Math.min(1f, sigT / 0.6f);
+                    float r = 46f * (1f - u) + 1.5f;
+                    for (int i = 0; i < 3; i++) {
+                        double a = i * 2.0944 + sigT * 5.0;
+                        dotX[i] = sigX + (float) Math.cos(a) * r;
+                        dotY[i] = sigGap + (float) Math.sin(a) * r;
+                    }
+                    if (sigT >= 0.6f + sigN * 0.08f && sigN < 3) {
+                        double a = Math.atan2(sigGap - wpY, sigX - wpX);
+                        float spd = (200f + 20f * ph) * bulletMul;
+                        spawnEShot(wpX, wpY, (float) (Math.cos(a) * spd), (float) (Math.sin(a) * spd), 12f);
+                        sigN++;
+                        if (sigN >= 3) { sigState = SIG_RECOVER; sigT = 0f; }
+                    }
+                } else {
+                    cloakA = Math.min(1f, cloakA + dt / 0.3f);
+                    if (cloakA >= 1f) endSignature();
+                }
+                break;
+            case B_TRIPOD: // HEAT RAY: lens charges, beam sweeps top -> bottom
+                if (sigState == SIG_TELE) {
+                    teleDone(tele);
+                } else {
+                    float dur = 1.3f - 0.15f * ph;
+                    float u = Math.min(1f, sigT / dur);
+                    sigAng = sigA + (sigB - sigA) * u;
+                    if (u >= 1f) endSignature();
+                }
+                break;
+            case B_BRAIN: // MIND SCRAMBLE
+                if (sigT >= sigN * 0.25f && sigN < 3) {
+                    sigN++;
+                    addRing(wpX, wpY, 70f, 0.5f, VIOLET);
+                }
+                if (sigT >= tele) {
+                    scrambleT = 2.5f;
+                    addRing(bossX, bossY, 140f, 0.45f, VIOLET);
+                    haptic(host, false);
+                    endSignature();
+                }
+                break;
+            case B_MATRIARCH: // ACID RAIN: lobbed globs leave edge puddles
+                if (sigState == SIG_TELE) {
+                    teleDone(tele);
+                } else {
+                    int n = 3 + ph;
+                    sigFire -= dt;
+                    if (sigFire <= 0f && sigN < n) {
+                        sigFire = 0.18f;
+                        Hazard h = addHazard(HZ_GLOB, wpX, wpY);
+                        if (h != null) {
+                            boolean top = (sigN & 1) == 0;
+                            h.sx = wpX;
+                            h.sy = wpY;
+                            h.tx = width * (0.12f + 0.6f * (sigN + rnd(0.15f, 0.85f)) / n);
+                            h.ty = top ? playTop + PUDDLE_DEPTH * 0.5f : playBot - PUDDLE_DEPTH * 0.5f;
+                            h.life = 0.9f;
+                        }
+                        sigN++;
+                    }
+                    if (sigN >= n && sigFire <= 0f) endSignature();
+                }
+                break;
+            case B_LEVIATHAN: // SURFACE: dives, then bursts up through telegraphed columns
+                bossX = bossHomeX;
+                if (sigState == SIG_TELE) {
+                    bossY += 260f * dt;
+                    if (bossY >= playBot + halfH + 4f) {
+                        bossY = playBot + halfH + 4f;
+                        if (teleDone(tele)) pickLeviathanColumn();
+                    }
+                } else if (sigState == SIG_ACT) {
+                    float prev = sigFire;
+                    sigFire += dt;
+                    if (prev < 0.6f && sigFire >= 0.6f) {
+                        shake(0.22f, 3f);
+                        burst(sigX, playBot - 2f, C_TEAL, 14, 90f);
+                        burst(sigX, playTop + 2f, C_TEAL, 8, 60f);
+                    }
+                    if (sigFire >= 1.2f) {
+                        sigFire = 0f;
+                        sigN++;
+                        if (sigN >= 2 + (ph >= 2 ? 1 : 0)) { sigState = SIG_RECOVER; sigT = 0f; }
+                        else pickLeviathanColumn();
+                    }
+                } else {
+                    float mid = (playTop + playBot) * 0.5f;
+                    bossY = Math.max(mid, bossY - 200f * dt);
+                    if (bossY <= mid) endSignature();
+                }
+                break;
+            case B_WEDGE: // BROADSIDE wall with a gap + two launched fighters
+                if (sigState == SIG_TELE) {
+                    if (teleDone(tele)) {
+                        broadside(halfW);
+                        launchFighters(halfH);
+                        sigN = 1;
+                        sigFire = 0.8f;
+                        if (ph >= 2) {
+                            float lo = playTop + sigA * 0.5f + 8f, hi = playBot - sigA * 0.5f - 8f;
+                            float shift = rnd(20f, 40f) * (random.nextBoolean() ? 1f : -1f);
+                            if (sigGap + shift < lo || sigGap + shift > hi) shift = -shift;
+                            sigGap = clamp(sigGap + shift, lo, hi);
+                        }
+                    }
+                } else {
+                    int walls = ph >= 2 ? 2 : 1;
+                    if (sigN < walls) {
+                        sigFire -= dt;
+                        if (sigFire <= 0f) { broadside(halfW); sigN++; }
+                    } else {
+                        endSignature();
+                    }
+                }
+                break;
+            case B_CUBE: // LATTICE: square bullet grid with a gap
+                if (teleDone(tele)) {
+                    float spd = -(70f + 10f * ph) * bulletMul;
+                    float x0 = bossX - halfW * 0.5f;
+                    for (float y = playTop + 6f; y <= playBot - 6f; y += 12f) {
+                        if (Math.abs(y - sigGap) < sigA * 0.5f) continue;
+                        for (int k = 0; k < 3; k++) spawnEShot(x0 + k * 12f, y, spd, 0f, 10f);
+                    }
+                    endSignature();
+                }
+                break;
+            case B_MOTHERSHIP: // TRACTOR cone + 3 orbiting mini-saucers
+                if (sigState == SIG_TELE) {
+                    if (teleDone(tele)) {
+                        pullT = 2f;
+                        pullAng = (float) Math.PI;
+                        pullHalf = 0.36f;
+                        pullSpd = 36f + 8f * ph;
+                        deploySaucers();
+                    }
+                } else if (sigT >= 2f) {
+                    endSignature();
+                }
+                break;
+            case B_MOON: // CORE CANNON: 3-2-1, then a full-height beam with one narrow gap
+                if (sigState == SIG_TELE) {
+                    if (teleDone(tele)) {
+                        shake(0.5f, 4f);
+                        sfx(host, 1);
+                        haptic(host, false);
+                    }
+                } else if (sigT >= 0.6f) {
+                    endSignature();
+                }
+                break;
+            case B_SERAPH: // WING VOLLEY pairs, then the gapped halo ring
+                if (sigState == SIG_TELE) {
+                    teleDone(tele);
+                } else {
+                    if (sigN < 3 && sigT >= sigN * 0.45f) {
+                        seraphPair(sigN);
+                        sigN++;
+                    }
+                    if (sigN == 3 && sigT >= 1.1f) {
+                        sigAng = (float) Math.atan2(py - wpY, px - wpX) + rnd(-0.3f, 0.3f);
+                        sigN = 4;
+                    }
+                    if (sigN == 4 && sigT >= 1.5f) {
+                        int n = 18 + 3 * ph;
+                        float spd = 72f * bulletMul;
+                        for (int i = 0; i < n; i++) {
+                            if (i == 0 || i == 1 || i == n - 1) continue; // the gap
+                            double a = sigAng + i * (Math.PI * 2.0 / n);
+                            spawnEShot(wpX, wpY, (float) (Math.cos(a) * spd), (float) (Math.sin(a) * spd), 10f);
+                        }
+                        addRing(wpX, wpY, 30f, 0.3f, GOLD);
+                        endSignature();
+                    }
+                }
+                break;
+            case B_DREAMER:
+                if (sigAlt) { // twin gaze beams converge on a gold-marked lane
+                    if (sigState == SIG_TELE) teleDone(0.8f);
+                    else if (sigT >= 1.4f) endSignature();
+                } else { // DREAM WARP: drifting R'lyehian glyph bullets
+                    if (sigState == SIG_TELE) {
+                        teleDone(tele);
+                    } else {
+                        int n = 9 + 3 * ph;
+                        sigFire -= dt;
+                        if (sigFire <= 0f && sigN < n) {
+                            sigFire = 0.12f - 0.02f * ph;
+                            float y = clamp(bossY + rnd(-halfH, halfH), playTop + 6f, playBot - 6f);
+                            Shot s = spawnEShot(bossX - halfW * 0.4f, y,
+                                    -(38f + 8f * ph + rnd(0f, 10f)) * bulletMul, rnd(-14f, 14f), 9f);
+                            if (s != null) {
+                                s.kind = 2;
+                                s.uid = random.nextInt(DREAM_GLYPHS.length);
+                            }
+                            sigN++;
+                        }
+                        if (sigN >= n && sigT >= 1.6f) endSignature();
+                    }
+                }
+                break;
+            default:
+                endSignature();
+                break;
+        }
+    }
+
+    /** Damage from signature zones (swing arc, tentacle bars, rays, columns, core beam). */
+    private void signatureHits(RedlineArcadeGame.Host host) {
+        if (invuln > 0f) return;
+        switch (bossIdx) {
+            case B_BUG:
+                if (sigState == SIG_ACT && !sigParried) {
+                    float dx = px - sigX, dy = py - sigY, r = sigA + 4f;
+                    if (dx < 8f && dx * dx + dy * dy < r * r) damagePlayer(14f, host);
+                }
+                break;
+            case B_KRAKEN:
+                if (sigState == SIG_ACT && sigT < 0.75f && px > sigX
+                        && (py - 4f < playTop + sigA || py + 4f > playBot - sigA)) {
+                    damagePlayer(14f, host);
+                }
+                break;
+            case B_TRIPOD:
+                if (sigState == SIG_ACT) {
+                    computeWeakPoint(bossX, bossY);
+                    if (rayHits(wpX, wpY, sigAng, sigLen)) damagePlayer(14f, host);
+                }
+                break;
+            case B_LEVIATHAN:
+                if (levColumnLive() && Math.abs(px - sigX) < LEV_COL_W * 0.5f + 4f) damagePlayer(16f, host);
+                break;
+            case B_MOON:
+                if (sigState == SIG_ACT) {
+                    computeWeakPoint(bossX, bossY);
+                    if (px < wpX && Math.abs(py - sigGap) > sigA * 0.5f - 2f) damagePlayer(20f, host);
+                }
+                break;
+            case B_DREAMER:
+                if (sigAlt && sigState == SIG_ACT) {
+                    computeWeakPoint(bossX, bossY);
+                    float u = Math.min(1f, sigT);
+                    float len = wpX * 1.6f + 20f;
+                    if (rayHits(wpX, wpY, dreamSlope(true, u), len) || rayHits(wpX, wpY, dreamSlope(false, u), len)) {
+                        damagePlayer(14f, host);
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** Slope angle of a left-pointing ray: direction (-cos s, sin s). */
+    private boolean rayHits(float ox, float oy, float slope, float len) {
+        float dirX = -(float) Math.cos(slope), dirY = (float) Math.sin(slope);
+        float dx = px - ox, dy = py - oy;
+        float along = dx * dirX + dy * dirY;
+        if (along < 0f || along > len) return false;
+        return Math.abs(dx * dirY - dy * dirX) < 4f;
+    }
+
+    /** THE DREAMER gaze beams: from the screen edges (u=0) to the edges of the gold lane (u=1). */
+    private float dreamSlope(boolean top, float u) {
+        float run = Math.max(20f, wpX);
+        float yStart = top ? playTop - 10f : playBot + 10f;
+        float yEnd = top ? sigGap - 22f : sigGap + 22f;
+        float s0 = (float) Math.atan2(yStart - wpY, run);
+        float s1 = (float) Math.atan2(yEnd - wpY, run);
+        return s0 + (s1 - s0) * u;
+    }
+
+    private boolean levColumnLive() {
+        return bossIdx == B_LEVIATHAN && sigState == SIG_ACT && sigFire >= 0.6f && sigFire < 1.05f;
+    }
+
+    private void pickLeviathanColumn() {
+        sigX = clamp(px + rnd(-14f, 14f), 24f, width * 0.72f);
+    }
+
+    private void broadside(float halfW) {
+        float x0 = bossX - halfW * 0.4f;
+        for (float y = playTop + 5f; y <= playBot - 5f; y += 8f) {
+            if (Math.abs(y - sigGap) > sigA * 0.5f) spawnEShot(x0, y, -85f * bulletMul, 0f, 12f);
+        }
+        shake(0.15f, 2f);
+    }
+
+    private void launchFighters(float halfH) {
+        for (int k = 0; k < 2; k++) {
+            Enemy e = spawnEnemy(K_FIGHTER, 2, P_STRAIGHT, false);
+            if (e == null) return;
+            e.x = bossX - 6f;
+            e.y = clamp(bossY + halfH * 0.5f, playTop + 6f, playBot - 6f);
+            e.baseY = e.y;
+            e.vy = k == 0 ? -40f : 40f;
+            e.diveT = 0.9f;
+        }
+    }
+
+    private void seraphPair(int k) {
+        float ax = bossX + bossW * (0.02f + 0.1f * k);
+        float oy = bossH * (0.16f + 0.13f * k);
+        int n = 5 + bossPhase;
+        float spd = 78f * bulletMul;
+        for (int side = -1; side <= 1; side += 2) {
+            float ay = bossY + side * oy;
+            for (int i = 0; i < n; i++) {
+                double a = Math.toRadians(100.0 + 160.0 * i / (n - 1)) + k * 0.12;
+                spawnEShot(ax, ay, (float) (Math.cos(a) * spd), (float) (Math.sin(a) * spd), 10f);
+            }
+            addRing(ax, ay, 14f, 0.25f, C_HOT);
+        }
+    }
+
+    /** Pulls the ship toward the boss weak point while it sits inside the cone (gaze / tractor). */
+    private void applyPull(float dt) {
+        computeWeakPoint(bossX, bossY);
+        float dx = px - wpX, dy = py - wpY;
+        float d = (float) Math.sqrt(dx * dx + dy * dy);
+        if (d < 1f) return;
+        float diffA = (float) Math.atan2(dy, dx) - pullAng;
+        while (diffA > Math.PI) diffA -= (float) (Math.PI * 2.0);
+        while (diffA < -Math.PI) diffA += (float) (Math.PI * 2.0);
+        if (Math.abs(diffA) > pullHalf) return;
+        float step = pullSpd * dt;
+        float mx = -dx / d * step, my = -dy / d * step;
+        px = clamp(px + mx, minX(), maxX());
+        py = clamp(py + my, minY(), maxY());
+        targetX = clamp(targetX + mx, minX(), maxX());
+        targetY = clamp(targetY + my, minY(), maxY());
+    }
+
+    private void onPhaseBreak(int phase) {
+        if (bossIdx == B_CUBE) {
+            int shed = phase >= 2 ? 2 : 1;
+            for (int k = 0; k < shed && countHazards(HZ_CUBE) < 3; k++) {
+                Hazard h = addHazard(HZ_CUBE, bossX, bossY);
+                if (h == null) break;
+                h.ang = random.nextFloat() * 6.283f;
+                h.rad = bossW * 0.5f + 12f;
+                h.spin = -1.6f;
+                h.hp = 6f * diff;
+                h.fire = 1.2f + k * 0.6f;
+            }
+        } else if (bossIdx == B_MOON) {
+            refillRocks();
+        }
+    }
+
+    private void refillRocks() {
+        int have = countHazards(HZ_ROCK);
+        for (int k = have; k < 4; k++) {
+            Hazard h = addHazard(HZ_ROCK, bossX, bossY);
+            if (h == null) return;
+            h.ang = k * 1.5708f + bossT * 0.9f;
+            h.rad = Math.max(bossW, bossH) * 0.62f + 6f;
+            h.spin = 0.9f;
+            h.hp = 3f * diff;
+        }
+    }
+
+    private void deploySaucers() {
+        int have = countHazards(HZ_SAUCER);
+        for (int k = have; k < 3; k++) {
+            Hazard h = addHazard(HZ_SAUCER, bossX, bossY);
+            if (h == null) return;
+            h.ang = k * 2.0944f;
+            h.rad = bossW * 0.62f;
+            h.spin = 1.3f;
+            h.hp = 5f * diff;
+            h.fire = 1f + k * 0.5f;
+        }
+    }
+
+    // ---------------------------------------------------------------- hazards
+
+    private Hazard addHazard(int kind, float x, float y) {
+        if (hazardCount >= MAX_HZ) return null;
+        Hazard h = hazards[hazardCount++];
+        h.kind = kind;
+        h.x = x;
+        h.y = y;
+        h.sx = x;
+        h.sy = y;
+        h.tx = x;
+        h.ty = y;
+        h.vx = 0f;
+        h.vy = 0f;
+        h.t = 0f;
+        h.life = 99f;
+        h.hp = 1f;
+        h.ang = 0f;
+        h.rad = 0f;
+        h.spin = 0f;
+        h.fire = 99f;
+        h.flash = 0f;
+        h.lastSwing = -1;
+        h.lastWave = -1;
+        return h;
+    }
+
+    private int countHazards(int kind) {
+        int n = 0;
+        for (int i = 0; i < hazardCount; i++) if (hazards[i].kind == kind) n++;
+        return n;
+    }
+
+    private static boolean shootable(Hazard h) {
+        return h.kind == HZ_EGG || h.kind == HZ_CUBE || h.kind == HZ_SAUCER || h.kind == HZ_ROCK;
+    }
+
+    private void removeHazard(int i) {
+        int last = --hazardCount;
+        if (i != last) { Hazard t = hazards[i]; hazards[i] = hazards[last]; hazards[last] = t; }
+    }
+
+    private void killHazard(int i, boolean byBlade, RedlineArcadeGame.Host host) {
+        Hazard h = hazards[i];
+        addScore(HZ_SCORE[h.kind]);
+        int col = h.kind == HZ_EGG ? C_MAGENTA : h.kind == HZ_ROCK ? C_TAN : h.kind == HZ_CUBE ? GOLD : SILVER;
+        burst(h.x, h.y, col, 12, 70f);
+        if (h.kind == HZ_ROCK) {
+            debris(h.x, h.y, 5, C_TAN_D);
+            dropPickup(h.x, h.y, 2, byBlade ? 2 : 1); // blade them for more shards
+        } else if (h.kind == HZ_CUBE || h.kind == HZ_SAUCER) {
+            addRing(h.x, h.y, 16f, 0.25f, col);
+            dropPickup(h.x, h.y, 2, 1);
+        }
+        removeHazard(i);
+        if (boomCd <= 0f) { boomCd = 0.07f; sfx(host, 1); }
+    }
+
+    private void updateHazards(float dt, RedlineArcadeGame.Host host) {
+        for (int i = hazardCount - 1; i >= 0; i--) {
+            Hazard h = hazards[i];
+            h.t += dt;
+            h.flash = Math.max(0f, h.flash - dt * 8f);
+            switch (h.kind) {
+                case HZ_EGG: {
+                    float dx = px - h.x, dy = py - h.y;
+                    float d = (float) Math.sqrt(dx * dx + dy * dy) + 0.001f;
+                    float sp = 20f + 6f * bossPhase;
+                    float k = Math.min(1f, dt * 1.5f);
+                    h.vx += (dx / d * sp - h.vx) * k;
+                    h.vy += (dy / d * sp - h.vy) * k;
+                    h.x += h.vx * dt;
+                    h.y = clamp(h.y + h.vy * dt, playTop + 5f, playBot - 5f);
+                    if (h.t >= h.life) {
+                        Enemy e = spawnEnemy(K_DRONE, 2, P_STRAIGHT, false);
+                        if (e != null) { e.x = h.x; e.y = h.y; e.baseY = h.y; }
+                        burst(h.x, h.y, C_MAGENTA, 10, 60f);
+                        removeHazard(i);
+                    }
+                    break;
+                }
+                case HZ_GLOB: {
+                    float u = Math.min(1f, h.t / h.life);
+                    h.x = h.sx + (h.tx - h.sx) * u;
+                    h.y = Math.max(playTop + 2f, h.sy + (h.ty - h.sy) * u - (float) Math.sin(u * Math.PI) * 18f);
+                    if (u >= 1f) {
+                        h.kind = HZ_PUDDLE;
+                        h.t = 0f;
+                        h.life = 3f;
+                        h.x = h.tx;
+                        h.y = h.ty;
+                        burst(h.x, h.y, C_LIME, 8, 50f);
+                    } else if (!dead && invuln <= 0f && Math.abs(px - h.x) < 6f && Math.abs(py - h.y) < 5f) {
+                        damagePlayer(8f, host);
+                        removeHazard(i);
+                    }
+                    break;
+                }
+                case HZ_PUDDLE:
+                    if (h.t >= h.life) {
+                        removeHazard(i);
+                    } else if (!dead && invuln <= 0f && Math.abs(px - h.x) < PUDDLE_HW + 3f
+                            && Math.abs(py - h.y) < PUDDLE_DEPTH * 0.5f + 4f) {
+                        damagePlayer(6f, host);
+                    }
+                    break;
+                default: // orbiters: mini-cube, mini-saucer, rock
+                    if (!bossActive || bossDying) {
+                        removeHazard(i);
+                        break;
+                    }
+                    h.ang += h.spin * dt;
+                    h.x = bossX + (float) Math.cos(h.ang) * h.rad;
+                    h.y = bossY + (float) Math.sin(h.ang) * h.rad * 0.75f;
+                    if (h.kind != HZ_ROCK) {
+                        h.fire -= dt;
+                        if (h.fire <= 0f) {
+                            h.fire = 2.2f - 0.3f * bossPhase + rnd(0f, 0.4f);
+                            if (h.x < width - 6f && h.x > 10f) fireEnemyShot(h.x, h.y, 80f * bulletMul, 1, 0f, 10f);
+                        }
+                    }
+                    break;
+            }
         }
     }
 
@@ -1724,15 +2732,17 @@ public final class RedlineSideScrollerGame {
         }
     }
 
-    private void spawnEShot(float x, float y, float vx, float vy, float dmg) {
-        if (eShotCount >= MAX_EB) return;
+    private Shot spawnEShot(float x, float y, float vx, float vy, float dmg) {
+        if (eShotCount >= MAX_EB) return null;
         Shot b = eShots[eShotCount++];
-        b.kind = 0;
+        b.kind = 0; // 0 bolt, 2 R'lyehian glyph (uid = glyph index)
+        b.uid = 0;
         b.x = x;
         b.y = y;
         b.vx = vx;
         b.vy = vy;
         b.dmg = dmg;
+        return b;
     }
 
     private void gainOverdrive(float n) {
@@ -1776,9 +2786,37 @@ public final class RedlineSideScrollerGame {
                 damagePlayer(e.elite ? 20f : 14f, host);
             }
         }
+        // player shots vs signature hazards (rocks/cubes/saucers soak bolts before the boss)
+        for (int i = hazardCount - 1; i >= 0; i--) {
+            Hazard h = hazards[i];
+            if (!shootable(h)) continue;
+            float r = HZ_RADIUS[h.kind] + 1f;
+            boolean gone = false;
+            for (int j = pShotCount - 1; j >= 0; j--) {
+                Shot b = pShots[j];
+                if (Math.abs(b.x - h.x) >= r + 2f || Math.abs(b.y - h.y) >= r + 1f) continue;
+                if (b.kind == 1) {
+                    if (h.lastWave == b.uid) continue;
+                    h.lastWave = b.uid;
+                } else {
+                    removePShot(j);
+                }
+                h.hp -= b.dmg;
+                h.flash = 1f;
+                burst(b.x, b.y, GOLD, 2, 30f);
+                gainOverdrive(1.2f);
+                if (h.hp <= 0f) { killHazard(i, false, host); gone = true; break; }
+            }
+            if (gone) continue;
+            if (!dead && invuln <= 0f && Math.abs(px - h.x) < r + 5f && Math.abs(py - h.y) < r + 4f) {
+                damagePlayer(h.kind == HZ_EGG ? 8f : 10f, host);
+                if (h.kind == HZ_EGG) killHazard(i, false, host);
+            }
+        }
         // player shots vs boss
         if (bossActive && !bossDying) {
-            float hw = SW[bossSpr] * 0.42f * bossScale, hh = SH[bossSpr] * 0.42f * bossScale;
+            float hw = bossW * 0.42f, hh = bossH * 0.42f;
+            computeWeakPoint(bossX, bossY);
             for (int j = pShotCount - 1; j >= 0 && bossActive && !bossDying; j--) {
                 Shot b = pShots[j];
                 if (Math.abs(b.x - bossX) < hw && Math.abs(b.y - bossY) < hh) {
@@ -1788,23 +2826,35 @@ public final class RedlineSideScrollerGame {
                     } else {
                         removePShot(j);
                     }
-                    bossHp -= b.dmg;
-                    bossFlash = 1f;
+                    float wx = b.x - wpX, wy = b.y - wpY, wr = wpR + 1.5f;
+                    boolean weak = wx * wx + wy * wy < wr * wr;
                     bossKx += 4f;
                     burst(b.x, b.y, GOLD, 3, 40f);
                     gainOverdrive(2.4f);
                     if (bossStopCd <= 0f) { bossStopCd = 0.3f; hitstopT = Math.max(hitstopT, 0.03f); }
-                    if (bossHp <= 0f) killBoss(host);
+                    hitBoss(b.dmg, b.y, weak, host);
+                } else if (bossIdx == B_LEVIATHAN && levColumnLive() && b.kind == 0
+                        && Math.abs(b.x - sigX) < LEV_COL_W * 0.5f) {
+                    removePShot(j); // the surfacing body is hittable
+                    burst(b.x, b.y, GOLD, 3, 40f);
+                    gainOverdrive(2.4f);
+                    hitBoss(b.dmg, b.y, false, host);
                 }
             }
             if (bossActive && !bossDying && !dead && invuln <= 0f
                     && Math.abs(px - bossX) < hw * 0.7f + 6f && Math.abs(py - bossY) < hh * 0.7f + 6f) {
-                damagePlayer(18f, host);
+                if (bossIdx == B_CLAMPER && sigState == SIG_ACT) {
+                    // LATCH: clamps on, ship drags at half speed until bladed or 1.5 s pass
+                    latchT = 1.5f;
+                    sigState = SIG_RECOVER;
+                    sigT = 0f;
+                    addRing(px, py, 20f, 0.3f, CYAN);
+                    damagePlayer(10f, host);
+                } else {
+                    damagePlayer(18f, host);
+                }
             }
-        }
-        if (beamActive && !dead && invuln <= 0f && Math.abs(px - beamX) < 4f
-                && Math.abs(py - beamGapY) > BEAM_GAP * 0.5f - 2f) {
-            damagePlayer(16f, host);
+            if (!dead && sigState != SIG_IDLE) signatureHits(host);
         }
         // enemy shots vs player
         if (!dead && invuln <= 0f) {
@@ -1862,6 +2912,14 @@ public final class RedlineSideScrollerGame {
         bossPendingAtk = ATK_NONE;
         bossWarnT = 0f;
         eShotCount = 0;
+        clearSignature();
+        if (bossY > playBot) bossY = playBot - bossH * 0.5f; // died mid-dive: explode on screen
+        bossX = Math.max(bossX, bossW * 0.5f);
+        // signature spawn dies with its master
+        for (int i = 0; i < hazardCount; i++) burst(hazards[i].x, hazards[i].y, ORANGE, 6, 60f);
+        hazardCount = 0;
+        for (int i = 0; i < enemyCount; i++) burst(enemies[i].x, enemies[i].y, RED_HI, 6, 60f);
+        enemyCount = 0;
         hitstopT = Math.max(hitstopT, 0.08f);
         haptic(host, false);
     }
@@ -1897,6 +2955,7 @@ public final class RedlineSideScrollerGame {
         p.x = x;
         p.y = y;
         p.vx = -30f;
+        p.anim = random.nextFloat();
         p.kind = kind;
         p.value = value;
     }
@@ -2035,13 +3094,46 @@ public final class RedlineSideScrollerGame {
 
     private void ensureArt() {
         int ps = Math.max(1, Math.round(unit));
-        if (bakedScale == ps && bmp[0] != null && !bmp[0].isRecycled()) return;
-        recycleArt();
-        for (int i = 0; i < SPRITE_COUNT; i++) {
-            bmp[i] = bake(SPRITES[i], SW[i], SH[i], ps, MIRROR[i], false);
-            flashBmp[i] = bake(SPRITES[i], SW[i], SH[i], ps, MIRROR[i], true);
+        if (bakedScale != ps || bmp[0] == null || bmp[0].isRecycled()) {
+            recycleArt();
+            for (int i = 0; i < SPRITE_COUNT; i++) {
+                bmp[i] = bake(SPRITES[i], SW[i], SH[i], ps, MIRROR[i], false);
+                flashBmp[i] = bake(SPRITES[i], SW[i], SH[i], ps, MIRROR[i], true);
+            }
+            bakedScale = ps;
         }
-        bakedScale = ps;
+        if (bossArtIdx != bossWantIdx || bossArtScale != ps || bossBmp[0] == null || bossBmp[0].isRecycled()) {
+            bakeBoss(bossWantIdx, ps);
+        }
+    }
+
+    /** Bakes only the boss in play (both frames, flash masks, DREAMER's open eyes), freeing the previous one. */
+    private void bakeBoss(int idx, int ps) {
+        recycleBossArt();
+        if (idx < 0 || idx >= BOSS_COUNT || idx >= SideScrollerBossArt.BOSSES.length) return;
+        String[][] frames = SideScrollerBossArt.BOSSES[idx];
+        int w = BOSS_W[idx], h = BOSS_H[idx];
+        for (int f = 0; f < 2; f++) {
+            String[] rows = frames[Math.min(f, frames.length - 1)];
+            bossBmp[f] = bake(rows, w, h, ps, true, false);
+            bossFlashBmp[f] = bake(rows, w, h, ps, true, true);
+        }
+        if (idx == B_DREAMER) bossEyesBmp = bake(SideScrollerBossArt.DREAMER_EYES_OPEN, w, h, ps, true, false);
+        bossArtIdx = idx;
+        bossArtScale = ps;
+    }
+
+    private void recycleBossArt() {
+        for (int f = 0; f < 2; f++) {
+            if (bossBmp[f] != null && !bossBmp[f].isRecycled()) bossBmp[f].recycle();
+            if (bossFlashBmp[f] != null && !bossFlashBmp[f].isRecycled()) bossFlashBmp[f].recycle();
+            bossBmp[f] = null;
+            bossFlashBmp[f] = null;
+        }
+        if (bossEyesBmp != null && !bossEyesBmp.isRecycled()) bossEyesBmp.recycle();
+        bossEyesBmp = null;
+        bossArtIdx = -1;
+        bossArtScale = 0;
     }
 
     private void recycleArt() {
@@ -2052,6 +3144,7 @@ public final class RedlineSideScrollerGame {
             flashBmp[i] = null;
         }
         bakedScale = 0;
+        recycleBossArt();
     }
 
     /** Bakes a String[] sprite at an integer pixel scale; white = pre-baked hit-flash silhouette. */
@@ -2076,20 +3169,6 @@ public final class RedlineSideScrollerGame {
         return Bitmap.createBitmap(out, bw, bh, Bitmap.Config.ARGB_8888);
     }
 
-    /** Standard luminance-preserving hue rotation (same math as CSS hue-rotate). */
-    private static ColorMatrix hueMatrix(float degrees) {
-        double r = Math.toRadians(degrees);
-        float cos = (float) Math.cos(r), sin = (float) Math.sin(r);
-        ColorMatrix m = new ColorMatrix();
-        m.set(new float[]{
-                0.213f + cos * 0.787f - sin * 0.213f, 0.715f - cos * 0.715f - sin * 0.715f, 0.072f - cos * 0.072f + sin * 0.928f, 0f, 0f,
-                0.213f - cos * 0.213f + sin * 0.143f, 0.715f + cos * 0.285f + sin * 0.140f, 0.072f - cos * 0.072f - sin * 0.283f, 0f, 0f,
-                0.213f - cos * 0.213f - sin * 0.787f, 0.715f - cos * 0.715f + sin * 0.715f, 0.072f + cos * 0.928f + sin * 0.072f, 0f, 0f,
-                0f, 0f, 0f, 1f, 0f
-        });
-        return m;
-    }
-
     private void drawSprite(Canvas c, int spr, boolean flash, float cx, float cy, float scale, Paint p) {
         drawBmp(c, flash ? flashBmp[spr] : bmp[spr], spr, cx, cy, scale, flash ? sprite : p);
     }
@@ -2097,6 +3176,28 @@ public final class RedlineSideScrollerGame {
     private void drawBmp(Canvas c, Bitmap b, int spr, float cx, float cy, float scale, Paint p) {
         if (b == null || b.isRecycled()) return;
         float w = SW[spr] * scale, h = SH[spr] * scale;
+        float l = Math.round(cx - w * 0.5f), t = Math.round(cy - h * 0.5f);
+        dst.set(l, t, l + w, t + h);
+        c.drawBitmap(b, null, dst, p);
+    }
+
+    /** Picks the A or B frame of a sprite; phase offsets keep swarms out of sync. */
+    private int animSpr(int spr, float phase) {
+        int alt = ALT[spr];
+        if (alt < 0) return spr;
+        return (((int) ((clock + phase) * ANIM_FPS)) & 1) == 1 ? alt : spr;
+    }
+
+    private int bossFrame() {
+        if (bossIdx == B_TYRANT) return litHead;                      // frame A = upper visor lit, B = lower
+        if (sigState == SIG_TELE && bossIdx == B_QUEEN) return ((int) (clock * 16f)) & 1; // fast sac pulse
+        if (sigState == SIG_TELE && bossIdx == B_CLAMPER) return 0;   // legs folded: crouch
+        return ((int) (clock * BOSS_FPS)) & 1;
+    }
+
+    private void drawBossBmp(Canvas c, Bitmap b, float cx, float cy, float scale, Paint p) {
+        if (b == null || b.isRecycled() || bossArtIdx < 0) return;
+        float w = BOSS_W[bossArtIdx] * scale, h = BOSS_H[bossArtIdx] * scale;
         float l = Math.round(cx - w * 0.5f), t = Math.round(cy - h * 0.5f);
         dst.set(l, t, l + w, t + h);
         c.drawBitmap(b, null, dst, p);
@@ -2116,7 +3217,7 @@ public final class RedlineSideScrollerGame {
             Pickup p = pickups[i];
             float bob = (float) Math.sin(clock * 5f + i) * 1.5f;
             if (p.kind == 2) drawShard(c, p.x, p.y + bob, p.value > 1);
-            else drawSprite(c, p.kind == 0 ? S_PSHIELD : S_PWEAPON, false, p.x, p.y + bob, 1f, sprite);
+            else drawSprite(c, animSpr(p.kind == 0 ? S_PSHIELD : S_PWEAPON, p.anim), false, p.x, p.y + bob, 1f, sprite);
         }
         for (int i = 0; i < enemyCount; i++) {
             Enemy e = enemies[i];
@@ -2124,8 +3225,9 @@ public final class RedlineSideScrollerGame {
                 float a = 0.5f + 0.5f * (float) Math.sin(clock * 40f);
                 rect(c, 0, Math.round(e.y), e.x - 8f, 1f, withAlpha(RED, (int) (90 + 140 * a)));
             }
-            drawSprite(c, E_SPR[e.kind], e.flash > 0.1f, e.x, e.y, 1f, e.elite ? elitePaint : sprite);
+            drawSprite(c, animSpr(E_SPR[e.kind], e.anim), e.flash > 0.1f, e.x, e.y, 1f, e.elite ? elitePaint : sprite);
         }
+        drawHazards(c);
         if (bossActive) drawBoss(c);
         for (int i = 0; i < pShotCount; i++) {
             Shot b = pShots[i];
@@ -2145,7 +3247,11 @@ public final class RedlineSideScrollerGame {
                 drawSprite(c, S_BPLAYER, false, b.x, b.y, 1f, sprite);
             }
         }
-        for (int i = 0; i < eShotCount; i++) drawSprite(c, S_BENEMY, false, eShots[i].x, eShots[i].y, 1f, sprite);
+        for (int i = 0; i < eShotCount; i++) {
+            Shot b = eShots[i];
+            if (b.kind == 2 && rlyehFace != null) drawGlyphShot(c, b);
+            else drawSprite(c, S_BENEMY, false, b.x, b.y, 1f, sprite);
+        }
         if (beamActive || (bossPendingAtk == ATK_BEAM && bossWarnT > 0f)) drawBeam(c);
         if (!dead) drawPlayer(c);
         for (int i = 0; i < ringCount; i++) {
@@ -2161,6 +3267,7 @@ public final class RedlineSideScrollerGame {
             float x = Math.round(p.x), y = Math.round(p.y);
             c.drawRect(x, y, x + p.size, y + p.size, fill);
         }
+        drawScreenFx(c);
 
         drawHud(c);
         if (bossActive) drawBossBar(c);
@@ -2190,17 +3297,469 @@ public final class RedlineSideScrollerGame {
     }
 
     private void drawBoss(Canvas c) {
+        if (bossArtIdx != bossIdx) return; // art for this boss bakes on the next frame
         float x = bossX + bossKx * 0.1f;
         float y = bossY;
         if (bossDying) {
             x += (random.nextFloat() * 2f - 1f) * 2f;
             y += (random.nextFloat() * 2f - 1f) * 2f;
         }
-        drawSprite(c, bossSpr, bossFlash > 0.1f, x, y, bossScale, bossPaint);
-        if (bossWarnT > 0f && !bossDying) {
+        computeWeakPoint(x, y);
+        if (!bossDying && sigState != SIG_IDLE) drawSignatureUnder(c, x, y);
+        int f = bossFrame();
+        boolean flash = bossFlash > 0.1f;
+        int alpha = (int) (255f * cloakA);
+        bossPaint.setAlpha(alpha);
+        drawBossBmp(c, flash ? bossFlashBmp[f] : bossBmp[f], x, y, 1f, bossPaint);
+        if (bossIdx == B_DREAMER && bossPhase >= 1 && !flash) drawBossBmp(c, bossEyesBmp, x, y, 1f, bossPaint);
+        if (bossIdx == B_EYE && !flash) drawPupil(c);
+        boolean sigTell = sigState == SIG_TELE && bossIdx != B_HUNTER && bossIdx != B_LEVIATHAN;
+        if ((bossWarnT > 0f || sigTell) && !bossDying) {
             float pulse = 0.5f + 0.5f * (float) Math.sin(clock * 50f);
-            warnPaint.setAlpha((int) (70 + 150 * pulse));
-            drawBmp(c, flashBmp[bossSpr], bossSpr, x, y, bossScale, warnPaint);
+            warnPaint.setAlpha((int) ((70 + 150 * pulse) * cloakA));
+            drawBossBmp(c, bossFlashBmp[f], x, y, 1f, warnPaint);
+        }
+        if (!bossDying) drawSignatureOver(c, x, y);
+    }
+
+    /** VOID EYE: a void pupil that tracks the ship inside the iris; the lid closes as the GAZE tell. */
+    private void drawPupil(Canvas c) {
+        float irisR = wpR / EYE_PUPIL * EYE_IRIS;
+        if (sigState == SIG_TELE) {
+            float k = Math.min(1f, sigT / 0.2f);
+            float l = eyeX - irisR * 1.3f, t = eyeY - irisR * 1.3f, h = irisR * 2.6f * k;
+            rect(c, l, t, irisR * 2.6f, h, C_STEEL_D);
+            rect(c, l, t + h - 1f, irisR * 2.6f, 1f, OUTLINE);
+            return;
+        }
+        fill.setColor(withAlpha(C_VOID, (int) (255f * cloakA)));
+        c.drawCircle(wpX, wpY, wpR, fill);
+        rect(c, Math.round(wpX - wpR * 0.4f), Math.round(wpY - wpR * 0.5f), 1f, 1f, WHITE);
+    }
+
+    /** Telegraph zones / active hazard areas that sit behind the boss sprite. */
+    private void drawSignatureUnder(Canvas c, float x, float y) {
+        float pulse = 0.5f + 0.5f * (float) Math.sin(clock * 30f);
+        boolean tele = sigState == SIG_TELE;
+        switch (bossIdx) {
+            case B_CLAMPER:
+                if (tele) {
+                    float hh = bossH * 0.35f;
+                    int col = withAlpha(RED, (int) (50 + 70 * pulse));
+                    rect(c, 0, sigY - hh, x - bossW * 0.5f, hh * 2f, withAlpha(RED, 28));
+                    for (float xx = x - bossW * 0.5f - 6f; xx > 0f; xx -= 8f) {
+                        rect(c, xx - 4f, sigY - hh, 4f, 1f, col);
+                        rect(c, xx - 4f, sigY + hh, 4f, 1f, col);
+                    }
+                }
+                break;
+            case B_BUG:
+                if (sigState != SIG_RECOVER && !sigParried) {
+                    float r = sigA;
+                    arc.set(sigX - r, sigY - r, sigX + r, sigY + r);
+                    ring.setStrokeWidth(tele ? 1.5f : 2.5f);
+                    ring.setColor(withAlpha(RED, tele ? (int) (110 + 140 * pulse) : 230));
+                    c.drawArc(arc, 90f, 180f, false, ring);
+                    rect(c, sigX, sigY - r, 1f, r * 2f, withAlpha(RED, 90));
+                    fill.setColor(withAlpha(RED, tele ? 26 : 60));
+                    c.drawArc(arc, 90f, 180f, true, fill);
+                }
+                break;
+            case B_INTERCEPTOR:
+                if (sigState != SIG_RECOVER) {
+                    int col = withAlpha(CYAN, tele ? (int) (120 + 120 * pulse) : 120);
+                    for (float yy = sigA; yy < sigB; yy += 6f) rect(c, sigX - 0.5f, yy, 1f, 3f, col);
+                    float gt = sigGap - STRAFE_GAP * 0.5f, gb = sigGap + STRAFE_GAP * 0.5f;
+                    rect(c, sigX - 5f, gt, 10f, 1f, GOLD);
+                    rect(c, sigX - 5f, gb, 10f, 1f, GOLD);
+                    rect(c, sigX - 5f, gt, 1f, 3f, GOLD);
+                    rect(c, sigX - 5f, gb - 2f, 1f, 3f, GOLD);
+                }
+                break;
+            case B_KRAKEN: {
+                float band = sigA;
+                if (tele) {
+                    int col = withAlpha(RED, (int) (35 + 55 * pulse));
+                    rect(c, 0, playTop, width, band, col);
+                    rect(c, 0, playBot - band, width, band, col);
+                    rect(c, 0, playTop + band, width, 1f, withAlpha(RED_HI, 200));
+                    rect(c, 0, playBot - band - 1f, width, 1f, withAlpha(RED_HI, 200));
+                } else {
+                    float bx = sigX, bw = x - sigX;
+                    drawTentacle(c, bx, playTop + band * 0.2f, bw, band * 0.6f);
+                    drawTentacle(c, bx, playBot - band * 0.8f, bw, band * 0.6f);
+                }
+                break;
+            }
+            case B_TRIPOD:
+                if (tele) {
+                    fillFan(c, wpX, wpY, sigA, sigB, sigLen, withAlpha(RED, (int) (20 + 30 * pulse)));
+                    arc.set(wpX - sigLen, wpY - sigLen, wpX + sigLen, wpY + sigLen);
+                    ring.setStrokeWidth(1f);
+                    ring.setColor(withAlpha(GOLD, 200));
+                    c.drawArc(arc, 142f, 76f, false, ring);
+                } else {
+                    drawRay(c, wpX, wpY, sigAng, sigLen, withAlpha(C_EMBER, 120), 6f);
+                    drawRay(c, wpX, wpY, sigAng, sigLen, ORANGE, 3f);
+                    drawRay(c, wpX, wpY, sigAng, sigLen, C_HOT, 1f);
+                }
+                break;
+            case B_LEVIATHAN:
+                if (sigState == SIG_ACT) drawLeviathanColumn(c);
+                break;
+            case B_WEDGE: {
+                boolean nextWall = tele || (sigState == SIG_ACT && sigN < (bossPhase >= 2 ? 2 : 1));
+                if (nextWall) {
+                    float gt = sigGap - sigA * 0.5f, gb = sigGap + sigA * 0.5f;
+                    int col = withAlpha(GOLD, (int) (140 + 110 * pulse));
+                    rect(c, 2f, gt, 8f, 1f, col);
+                    rect(c, 2f, gb, 8f, 1f, col);
+                    rect(c, 2f, gt, 1f, sigA, withAlpha(GOLD, 90));
+                }
+                break;
+            }
+            case B_CUBE:
+                if (tele) {
+                    int col = withAlpha(CYAN, (int) (40 + 80 * pulse));
+                    float x0 = x - bossW * 0.5f;
+                    for (float yy = playTop + 6f; yy <= playBot - 6f; yy += 12f) {
+                        if (Math.abs(yy - sigGap) < sigA * 0.5f) continue;
+                        rect(c, x0 - 70f, yy, 70f, 1f, col);
+                    }
+                    rect(c, 2f, sigGap - sigA * 0.5f, 8f, 1f, GOLD);
+                    rect(c, 2f, sigGap + sigA * 0.5f, 8f, 1f, GOLD);
+                }
+                break;
+            case B_MOON: {
+                float gt = sigGap - sigA * 0.5f, gb = sigGap + sigA * 0.5f;
+                if (tele) {
+                    int col = withAlpha(RED, (int) (60 + 100 * pulse));
+                    rect(c, 0, playTop, wpX, gt - playTop, withAlpha(RED, 22));
+                    rect(c, 0, gb, wpX, playBot - gb, withAlpha(RED, 22));
+                    rect(c, 0, gt - 1f, wpX, 1f, col);
+                    rect(c, 0, gb, wpX, 1f, col);
+                    rect(c, 2f, gt, 1f, sigA, GOLD);
+                    rect(c, 2f, gt, 6f, 1f, GOLD);
+                    rect(c, 2f, gb - 1f, 6f, 1f, GOLD);
+                } else {
+                    float flick = 0.85f + 0.15f * pulse;
+                    rect(c, 0, playTop, wpX, gt - playTop, withAlpha(C_EMBER, (int) (200 * flick)));
+                    rect(c, 0, gb, wpX, playBot - gb, withAlpha(C_EMBER, (int) (200 * flick)));
+                    rect(c, 0, playTop + 3f, wpX, gt - playTop - 6f, withAlpha(ORANGE, 220));
+                    rect(c, 0, gb + 3f, wpX, playBot - gb - 6f, withAlpha(ORANGE, 220));
+                    rect(c, 0, gt - 2f, wpX, 1f, C_HOT);
+                    rect(c, 0, gb + 1f, wpX, 1f, C_HOT);
+                }
+                break;
+            }
+            case B_DREAMER:
+                if (sigAlt) {
+                    float len = wpX * 1.6f + 20f;
+                    if (tele) {
+                        int col = withAlpha(GOLD, (int) (120 + 120 * pulse));
+                        drawRay(c, wpX, wpY, dreamSlope(true, 1f), len, col, 1f);
+                        drawRay(c, wpX, wpY, dreamSlope(false, 1f), len, col, 1f);
+                        rect(c, 2f, sigGap - 1f, 6f, 3f, GOLD);
+                    } else {
+                        float u = Math.min(1f, sigT);
+                        for (int k = 0; k < 2; k++) {
+                            float sl = dreamSlope(k == 0, u);
+                            drawRay(c, wpX, wpY, sl, len, withAlpha(C_LIME, 110), 6f);
+                            drawRay(c, wpX, wpY, sl, len, C_LIME, 2.5f);
+                            drawRay(c, wpX, wpY, sl, len, WHITE, 1f);
+                        }
+                    }
+                }
+                break;
+            default:
+                break;
+        }
+        if (pullT > 0f && (bossIdx == B_EYE || bossIdx == B_MOTHERSHIP)) {
+            int col = bossIdx == B_EYE ? VIOLET : CYAN;
+            fillFan(c, wpX, wpY, (float) Math.PI - (pullAng - pullHalf), (float) Math.PI - (pullAng + pullHalf),
+                    width * 1.3f, withAlpha(col, (int) (34 + 26 * pulse)));
+        }
+    }
+
+    /** Tells and effects drawn over the boss sprite. */
+    private void drawSignatureOver(Canvas c, float x, float y) {
+        float pulse = 0.5f + 0.5f * (float) Math.sin(clock * 30f);
+        boolean tele = sigState == SIG_TELE;
+        switch (bossIdx) {
+            case B_CLAMPER:
+                if (tele && ((int) (sigT * 20f) & 1) == 0) {
+                    rect(c, wpX - wpR, wpY - 1f, wpR * 2f, 2f, WHITE); // sensor slit flashes white
+                }
+                break;
+            case B_BUG:
+                if (sigState == SIG_ACT && !sigParried) {
+                    float u = Math.min(1f, sigT / 0.25f);
+                    float r = sigA;
+                    arc.set(sigX - r, sigY - r, sigX + r, sigY + r);
+                    ring.setStrokeWidth(3f);
+                    ring.setColor(withAlpha(C_BONE, 220));
+                    c.drawArc(arc, 90f, 180f * u, false, ring);
+                    double a = Math.toRadians(90.0 + 180.0 * u);
+                    line.setStrokeWidth(2f);
+                    line.setColor(WHITE);
+                    c.drawLine(sigX, sigY, sigX + (float) Math.cos(a) * r, sigY + (float) Math.sin(a) * r, line);
+                }
+                break;
+            case B_INTERCEPTOR:
+                if (tele || sigState == SIG_ACT) {
+                    float flick = 4f + 4f * pulse;
+                    float ex = x + bossW * 0.5f;
+                    rect(c, ex, y - 3f, flick, 2f, ORANGE);
+                    rect(c, ex, y + 1f, flick, 2f, ORANGE);
+                    rect(c, ex, y - 2.5f, flick * 0.6f, 1f, CYAN);
+                    rect(c, ex, y + 1.5f, flick * 0.6f, 1f, CYAN);
+                }
+                break;
+            case B_TYRANT:
+            case B_MATRIARCH:
+            case B_MOTHERSHIP:
+                if (tele) {
+                    int col = bossIdx == B_TYRANT ? GOLD : bossIdx == B_MATRIARCH ? C_LIME : CYAN;
+                    fill.setColor(withAlpha(col, (int) (90 + 130 * pulse)));
+                    c.drawCircle(wpX, wpY, wpR * (1.2f + 0.8f * pulse), fill);
+                }
+                break;
+            case B_HUNTER:
+                if (sigState == SIG_ACT && sigN < 3) {
+                    boolean locked = sigT >= 0.36f;
+                    line.setStrokeWidth(0.6f);
+                    for (int i = 0; i < 3; i++) {
+                        line.setColor(withAlpha(RED, locked ? 150 : 70));
+                        c.drawLine(wpX, wpY, dotX[i], dotY[i], line);
+                        float s = locked ? 2f : 1.5f;
+                        rect(c, dotX[i] - s, dotY[i] - s, s * 2f, s * 2f, locked ? RED_HI : RED);
+                        rect(c, dotX[i] - 0.5f, dotY[i] - 0.5f, 1f, 1f, WHITE);
+                    }
+                }
+                break;
+            case B_TRIPOD:
+                if (tele) {
+                    float k = Math.min(1f, sigT / SIG_TELE_T[B_TRIPOD]);
+                    fill.setColor(withAlpha(C_EMBER, (int) (120 + 120 * k)));
+                    c.drawCircle(wpX, wpY, wpR * (1f + 1.6f * k), fill);
+                    fill.setColor(withAlpha(C_HOT, (int) (200 * k)));
+                    c.drawCircle(wpX, wpY, wpR * (0.6f + 0.8f * k), fill);
+                }
+                break;
+            case B_WEDGE:
+                if (tele) {
+                    float xp = x - bossW * 0.35f;
+                    for (float yy = y - bossH * 0.4f; yy <= y + bossH * 0.4f; yy += 5f) {
+                        boolean on = (((int) (clock * 12f + yy)) & 1) == 0;
+                        rect(c, xp, yy, 2f, 2f, on ? RED_HI : GOLD);
+                    }
+                }
+                break;
+            case B_MOON:
+                if (tele) {
+                    int idx = clampInt(2 - (int) (sigT / 0.5f), 0, 2);
+                    text(c, COUNTDOWN[idx], wpX + 1f, wpY - 15f, 12f, OUTLINE, Paint.Align.CENTER);
+                    text(c, COUNTDOWN[idx], wpX, wpY - 16f, 12f, GOLD, Paint.Align.CENTER);
+                    fill.setColor(withAlpha(C_EMBER, (int) (80 + 120 * pulse)));
+                    c.drawCircle(wpX, wpY, wpR * 1.6f, fill);
+                }
+                break;
+            case B_SERAPH: {
+                // lens flash for the wing pair about to fire
+                int k = sigN;
+                boolean flashPair = k < 3 && (tele || sigT >= k * 0.45f - 0.3f);
+                if (flashPair) {
+                    float ax = x + bossW * (0.02f + 0.1f * k), oy = bossH * (0.16f + 0.13f * k);
+                    fill.setColor(withAlpha(C_HOT, (int) (120 + 130 * pulse)));
+                    c.drawCircle(ax, y - oy, 3f, fill);
+                    c.drawCircle(ax, y + oy, 3f, fill);
+                }
+                if (sigN == 4) { // halo ring: show the gap
+                    float r = wpR * 3f;
+                    arc.set(wpX - r, wpY - r, wpX + r, wpY + r);
+                    ring.setStrokeWidth(1f);
+                    ring.setColor(withAlpha(GOLD, 90));
+                    c.drawCircle(wpX, wpY, r, ring);
+                    ring.setStrokeWidth(3f);
+                    ring.setColor(withAlpha(C_HOT, (int) (150 + 100 * pulse)));
+                    c.drawArc(arc, (float) Math.toDegrees(sigAng) - 20f, 40f, false, ring);
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        if (latchT > 0f && !dead) {
+            line.setStrokeWidth(1f);
+            line.setColor(withAlpha(CYAN, 200));
+            c.drawLine(px, py, wpX, wpY, line);
+        }
+        if (parryT > 0f) {
+            text(c, TXT_PARRY, x, y - bossH * 0.5f - 9f, 6f, withAlpha(GOLD, (int) (255 * Math.min(1f, parryT * 3f))),
+                    Paint.Align.CENTER);
+        }
+    }
+
+    private void drawTentacle(Canvas c, float x, float y, float w, float h) {
+        if (w <= 0f) return;
+        rect(c, x, y - 2f, w, h + 4f, withAlpha(RED, 60));
+        rect(c, x, y, w, h, C_STEEL);
+        rect(c, x, y, w, 1f, SILVER);
+        rect(c, x, y + h - 1f, w, 1f, C_STEEL_D);
+        for (float xx = x + 3f; xx < x + w; xx += 7f) rect(c, xx, y, 1f, h, OUTLINE);
+        rect(c, x, y + h * 0.5f - 1f, 3f, 2f, RED_HI); // tip
+    }
+
+    private void drawLeviathanColumn(Canvas c) {
+        float hw = LEV_COL_W * 0.5f;
+        if (sigFire < 0.6f) {
+            float pulse = 0.5f + 0.5f * (float) Math.sin(clock * 30f);
+            int col = withAlpha(CYAN, (int) (80 + 120 * pulse));
+            for (float yy = playTop; yy < playBot; yy += 8f) {
+                rect(c, sigX - hw, yy, 1f, 4f, col);
+                rect(c, sigX + hw - 1f, yy, 1f, 4f, col);
+            }
+            for (int k = -2; k <= 2; k++) {
+                float wx = sigX + k * 6f + (float) Math.sin(clock * 18f + k) * 2f;
+                rect(c, wx - 2f, playBot - 2f, 4f, 1f, C_TEAL);
+                rect(c, wx - 2f, playTop + 1f, 4f, 1f, C_TEAL);
+            }
+            return;
+        }
+        if (sigFire >= 1.05f) return;
+        float grow = Math.min(1f, (sigFire - 0.6f) / 0.08f);
+        float w = LEV_COL_W * grow, l = sigX - w * 0.5f;
+        rect(c, l, playTop, w, playBot - playTop, C_TEAL_D);
+        rect(c, l + 2f, playTop, Math.max(0f, w - 4f), playBot - playTop, C_STEEL);
+        rect(c, l, playTop, 2f, playBot - playTop, C_TEAL);
+        rect(c, l + w - 2f, playTop, 2f, playBot - playTop, C_TEAL);
+        for (float yy = playTop + 4f; yy < playBot; yy += 10f) {
+            rect(c, l - 2f, yy, 2f, 3f, C_BONE);
+            rect(c, l + w, yy + 5f, 2f, 3f, C_BONE);
+            if (((int) (clock * 6f + yy) & 1) == 0) rect(c, sigX - 1f, yy + 2f, 2f, 2f, CYAN);
+        }
+    }
+
+    /** Filled wedge from (ox, oy) between two left-pointing slope angles, out to len. */
+    private void fillFan(Canvas c, float ox, float oy, float s0, float s1, float len, int color) {
+        fanPath.reset();
+        fanPath.moveTo(ox, oy);
+        fanPath.lineTo(ox - (float) Math.cos(s0) * len, oy + (float) Math.sin(s0) * len);
+        fanPath.lineTo(ox - (float) Math.cos(s1) * len, oy + (float) Math.sin(s1) * len);
+        fanPath.close();
+        fill.setColor(color);
+        c.drawPath(fanPath, fill);
+    }
+
+    private void drawRay(Canvas c, float ox, float oy, float slope, float len, int color, float w) {
+        line.setStrokeWidth(w);
+        line.setColor(color);
+        c.drawLine(ox, oy, ox - (float) Math.cos(slope) * len, oy + (float) Math.sin(slope) * len, line);
+    }
+
+    private void drawHazards(Canvas c) {
+        for (int i = 0; i < hazardCount; i++) {
+            Hazard h = hazards[i];
+            boolean fl = h.flash > 0.1f;
+            switch (h.kind) {
+                case HZ_EGG: {
+                    float u = Math.min(1f, h.t / h.life);
+                    float beat = 0.5f + 0.5f * (float) Math.sin(clock * (6f + 18f * u));
+                    fill.setColor(fl ? WHITE : C_MAGENTA_D);
+                    c.drawCircle(h.x, h.y, 4.5f, fill);
+                    fill.setColor(fl ? WHITE : C_MAGENTA);
+                    c.drawCircle(h.x - 0.5f, h.y - 0.5f, 3f, fill);
+                    fill.setColor(withAlpha(C_HOT, (int) (120 + 135 * beat)));
+                    c.drawCircle(h.x, h.y, 0.8f + 1.4f * u, fill);
+                    arc.set(h.x - 6.5f, h.y - 6.5f, h.x + 6.5f, h.y + 6.5f);
+                    ring.setStrokeWidth(1f);
+                    ring.setColor(withAlpha(C_MAGENTA, 200));
+                    c.drawArc(arc, -90f, 360f * u, false, ring);
+                    break;
+                }
+                case HZ_GLOB: {
+                    boolean on = ((int) (clock * 12f) & 1) == 0;
+                    int mk = withAlpha(C_LIME, on ? 230 : 110);
+                    rect(c, h.tx - 4f, h.ty, 9f, 1f, mk);
+                    rect(c, h.tx, h.ty - 4f, 1f, 9f, mk);
+                    fill.setColor(C_LIME_D);
+                    c.drawCircle(h.x, h.y, 3.5f, fill);
+                    fill.setColor(C_LIME);
+                    c.drawCircle(h.x - 0.5f, h.y - 0.5f, 2.2f, fill);
+                    break;
+                }
+                case HZ_PUDDLE: {
+                    float fade = Math.min(1f, (h.life - h.t) / 0.5f);
+                    boolean top = h.y < (playTop + playBot) * 0.5f;
+                    float y0 = top ? playTop : playBot - PUDDLE_DEPTH;
+                    rect(c, h.x - PUDDLE_HW, y0, PUDDLE_HW * 2f, PUDDLE_DEPTH, withAlpha(C_LIME_D, (int) (190 * fade)));
+                    rect(c, h.x - PUDDLE_HW, top ? y0 + PUDDLE_DEPTH - 1f : y0, PUDDLE_HW * 2f, 1f,
+                            withAlpha(C_LIME, (int) (255 * fade)));
+                    for (int k = 0; k < 3; k++) {
+                        float bx = h.x - PUDDLE_HW + 4f + k * 10f + (float) Math.sin(clock * 3f + k + i) * 2f;
+                        float by = y0 + 3f + ((int) (clock * 4f + k) % 3) * 2f;
+                        rect(c, bx, by, 2f, 2f, withAlpha(C_LIME, (int) (200 * fade)));
+                    }
+                    break;
+                }
+                case HZ_CUBE:
+                    rect(c, h.x - 5f, h.y - 5f, 10f, 10f, fl ? WHITE : GOLD);
+                    rect(c, h.x - 4f, h.y - 4f, 8f, 8f, OUTLINE);
+                    rect(c, h.x - 3f, h.y - 3f, 6f, 6f, fl ? WHITE : VIOLET);
+                    rect(c, h.x - 1f, h.y - 1f, 2f, 2f, C_HOT);
+                    break;
+                case HZ_SAUCER:
+                    arc.set(h.x - 7f, h.y - 2f, h.x + 7f, h.y + 3f);
+                    fill.setColor(fl ? WHITE : SILVER);
+                    c.drawOval(arc, fill);
+                    arc.set(h.x - 3f, h.y - 5f, h.x + 3f, h.y + 1f);
+                    fill.setColor(fl ? WHITE : CYAN);
+                    c.drawOval(arc, fill);
+                    rect(c, h.x - 6f + ((int) (clock * 8f + i) % 4) * 3f, h.y, 1f, 1f, GOLD);
+                    break;
+                case HZ_ROCK:
+                    rect(c, h.x - 5f, h.y - 4f, 10f, 8f, fl ? WHITE : C_TAN_D);
+                    rect(c, h.x - 4f, h.y - 5f, 7f, 2f, fl ? WHITE : C_TAN);
+                    rect(c, h.x - 6f, h.y - 2f, 1f, 4f, fl ? WHITE : C_TAN_D);
+                    rect(c, h.x - 2f, h.y - 1f, 2f, 2f, C_STEEL_D);
+                    rect(c, h.x + 2f, h.y + 1f, 1f, 1f, C_STEEL_D);
+                    break;
+                default:
+                    break;
+            }
+        }
+    }
+
+    /** THE DREAMER's drifting R'lyehian glyph bullets. */
+    private void drawGlyphShot(Canvas c, Shot b) {
+        int g = clampInt(b.uid, 0, DREAM_GLYPHS.length - 1);
+        fill.setColor(withAlpha(C_LIME_D, 150));
+        c.drawCircle(b.x, b.y, 3.5f, fill);
+        glyphFont.setTypeface(rlyehFace);
+        glyphFont.setTextSize(9f);
+        glyphFont.setColor(C_LIME);
+        c.drawText(DREAM_GLYPHS[g], b.x, b.y + 3f, glyphFont);
+    }
+
+    /** Full-screen status effects: MIND SCRAMBLE tint, DREAM WARP ripple, CLAMPED label. */
+    private void drawScreenFx(Canvas c) {
+        if (scrambleT > 0f) {
+            rect(c, 0, playTop, width, playBot - playTop, withAlpha(VIOLET, 40));
+            if (((int) (clock * 6f) & 1) == 0 || scrambleT > 0.8f) {
+                text(c, TXT_SCRAMBLED, width * 0.5f, playTop + 10f, 7f, VIOLET, Paint.Align.CENTER);
+            }
+        }
+        if (bossActive && !bossDying && bossIdx == B_DREAMER && !sigAlt && sigState != SIG_IDLE) {
+            float span = playBot - playTop;
+            for (int k = 0; k < 6; k++) {
+                float yy = playTop + (k + 0.5f) * span / 6f + (float) Math.sin(clock * 3f + k) * 6f;
+                float off = (float) Math.sin(clock * 7f + k * 1.7f) * 6f;
+                rect(c, off, yy, width, 2f, withAlpha(C_TEAL, 34));
+                rect(c, -off, yy + 3f, width, 1f, withAlpha(C_LIME, 22));
+            }
+        }
+        if (latchT > 0f && !dead && ((int) (clock * 8f) & 1) == 0) {
+            text(c, TXT_CLAMPED, px, py - 16f, 5f, CYAN, Paint.Align.CENTER);
         }
     }
 
@@ -2240,7 +3799,7 @@ public final class RedlineSideScrollerGame {
             c.drawCircle(sx, py, 14f, fill);
         }
         boolean blink = invuln > 0f && ((int) (invuln * 14f)) % 2 == 0;
-        if (!blink) drawSprite(c, S_PLAYER, false, sx, py, 1f, sprite);
+        if (!blink) drawSprite(c, animSpr(S_PLAYER, 0f), false, sx, py, 1f, sprite);
         // 2-frame muzzle flash
         if (muzzleT > 0f) {
             float mx = Math.round(sx + halfW + 1f), my = Math.round(py);
@@ -2376,14 +3935,35 @@ public final class RedlineSideScrollerGame {
         rect(c, 0, cy - 15f, width, 30f, withAlpha(OUTLINE, (int) (150 * a)));
         fitText(c, bannerText, width * 0.5f, cy - 10f, 9f, width - 16f, withAlpha(RED_HI, (int) (255 * a)), Paint.Align.CENTER);
         fitText(c, bannerSub, width * 0.5f, cy + 3f, 6f, width - 16f, withAlpha(SILVER, (int) (255 * a)), Paint.Align.CENTER);
+        if (bossActive && !bossDying && (bossIdx == B_SERAPH || bossIdx == B_DREAMER)) drawIncantation(c, cy + 18f, a);
+    }
+
+    /** Enochian (SERAPH) / R'lyehian (THE DREAMER) incantation strip under the warning banner. */
+    private void drawIncantation(Canvas c, float y, float a) {
+        boolean eno = bossIdx == B_SERAPH;
+        Typeface face = eno ? enochianFace : rlyehFace;
+        if (face == null) return;
+        String line = eno ? SERAPH_CALL : DREAMER_CALL;
+        float size = 10f;
+        glyphFont.setTypeface(face);
+        glyphFont.setTextSize(size);
+        float w = glyphFont.measureText(line);
+        if (w > width - 16f && w > 0f) { size *= (width - 16f) / w; glyphFont.setTextSize(size); }
+        rect(c, 0, y - 2f, width, size + 6f, withAlpha(INK, (int) (210 * a)));
+        float pulse = 0.5f + 0.5f * (float) Math.sin(clock * 5f);
+        glyphFont.setColor(withAlpha(eno ? GOLD : C_LIME, (int) ((150 + 105 * pulse) * a)));
+        c.drawText(line, width * 0.5f, y + size, glyphFont);
     }
 
     private void drawTitle(Canvas c) {
         float cx = width * 0.5f, cy = height * 0.5f;
         float bob = (float) Math.sin(clock * 2f) * 4f;
-        drawSprite(c, S_PLAYER, false, cx - 112f, cy - 26f + bob, 2f, sprite);
+        drawSprite(c, animSpr(S_PLAYER, 0f), false, cx - 112f, cy - 26f + bob, 2f, sprite);
         float bob2 = (float) Math.sin(clock * 1.3f) * 5f;
-        drawSprite(c, S_BOSS1, false, cx + 112f, cy - 24f + bob2, 1.6f, titleBossPaint);
+        if (bossArtIdx >= 0) {
+            float ts = Math.min(1.5f, 84f / BOSS_W[bossArtIdx]);
+            drawBossBmp(c, bossBmp[((int) (clock * BOSS_FPS)) & 1], cx + 112f, cy - 24f + bob2, ts, sprite);
+        }
         text(c, "STARFRONT", cx + 1f, cy - 63f, 14f, OUTLINE, Paint.Align.CENTER);
         text(c, "STARFRONT", cx, cy - 64f, 14f, RED, Paint.Align.CENTER);
         text(c, "VANGUARD", cx + 1f, cy - 45f, 14f, OUTLINE, Paint.Align.CENTER);
@@ -2420,7 +4000,8 @@ public final class RedlineSideScrollerGame {
         // sage column
         float sageX = 6f + SW[S_SAGE];
         float sageY = (HEADER + height) * 0.5f - 6f + (float) Math.sin(clock * 2.2f) * 1.5f;
-        drawSprite(c, S_SAGE, false, sageX, sageY, 2f, sprite);
+        boolean blinkEyes = (clock % 3.1f) < 0.16f; // ELDER MOSS blinks every ~3 s
+        drawSprite(c, blinkEyes ? S_SAGE_B : S_SAGE, false, sageX, sageY, 2f, sprite);
         text(c, "ELDER", sageX, sageY + SH[S_SAGE] + 3f, 5f, GREEN, Paint.Align.CENTER);
         text(c, "MOSS", sageX, sageY + SH[S_SAGE] + 10f, 5f, GREEN, Paint.Align.CENTER);
 
