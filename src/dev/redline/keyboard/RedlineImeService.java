@@ -2338,6 +2338,47 @@ public final class RedlineImeService extends InputMethodService
         }
     }
 
+    // ---- LINK GRAB: hand a direct file link from the clipboard to the browser to download.
+    // The keyboard itself stays offline (no INTERNET permission); stream pages are refused.
+    private static final java.util.regex.Pattern LINK_RX =
+            java.util.regex.Pattern.compile("https?://[^\\s<>\"']+", java.util.regex.Pattern.CASE_INSENSITIVE);
+    private static final String[] LINK_DIRECT_EXT = {
+            ".mp3", ".flac", ".wav", ".ogg", ".opus", ".m4a", ".aac", ".aiff",
+            ".mp4", ".webm", ".mkv", ".mov", ".zip", ".7z", ".pdf", ".apk"};
+
+    @Override
+    public void onLinkGrab() {
+        String url = null;
+        ClipboardManager clipboard = getSystemService(ClipboardManager.class);
+        try {
+            ClipData clip = clipboard != null ? clipboard.getPrimaryClip() : null;
+            CharSequence text = (clip != null && clip.getItemCount() > 0) ? clip.getItemAt(0).getText() : null;
+            if (text != null) {
+                java.util.regex.Matcher m = LINK_RX.matcher(text);
+                if (m.find()) url = m.group().replaceAll("[).,;!?]+$", "");
+            }
+        } catch (RuntimeException ignored) {}
+        if (url == null) { linkToast("LINK GRAB: copy a file link first"); return; }
+        android.net.Uri uri = android.net.Uri.parse(url);
+        String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(java.util.Locale.ROOT);
+        boolean direct = false;
+        for (String ext : LINK_DIRECT_EXT) if (path.endsWith(ext)) { direct = true; break; }
+        if (!direct) { linkToast("LINK GRAB: not a direct file link"); return; }
+        try {
+            android.content.Intent view = new android.content.Intent(android.content.Intent.ACTION_VIEW, uri);
+            view.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(view);
+            linkToast("LINK GRAB: opening " + uri.getLastPathSegment());
+        } catch (RuntimeException e) {
+            linkToast("LINK GRAB: no browser available to download it");
+        }
+    }
+
+    private void linkToast(String msg) {
+        try { android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show(); }
+        catch (RuntimeException ignored) {}
+    }
+
     private void pasteSystemText(InputConnection ic) {
         ClipboardManager clipboard = getSystemService(ClipboardManager.class);
         if (clipboard == null) return;

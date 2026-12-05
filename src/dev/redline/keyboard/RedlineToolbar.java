@@ -11,6 +11,7 @@ enum RedlineToolbar {
     MATH("Math", "∑"),
     MARKDOWN("Markdown", "MD"),
     EDITING("Edit text", "Edit"),
+    LINK("Link grab", "⇩\uFE0E"),
     NONE("Empty", "");
 
     private static final RedlineToolbar[] DEFAULT_SLOTS = { DEV, CLIP, VOICE, MATH, MARKDOWN };

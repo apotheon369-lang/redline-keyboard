@@ -302,6 +302,21 @@ public final class KeyboardLayouts {
 
     private static String cp(int c) { return new String(Character.toChars(c)); }
 
+    /** Letter names in glyph-index order, matching Sith Sanctum's Font Chamber cards. */
+    private static final String[] ENO_NAMES = {
+            "PA", "VEH", "GED", "GAL", "OR", "UN", "GRAPH", "TAL", "GON", "NA", "UR",
+            "MALS", "GER", "DRUX", "PAL", "MED", "DON", "CEPH", "VAN", "FAM", "GISG"};
+    private static final String[] RLY_NAMES = {
+            "AZH", "EHL", "ITH", "OTH", "ULG", "YOG", "BHOL", "DAGH", "FHTAG", "GNAR", "GHROTH",
+            "HAST", "KTH", "LENG", "MGLW", "NAFL", "NGAI", "PHNG", "RLYEH", "SHOG", "TSATH",
+            "THOG", "WGAH", "ZHAR", "SEVERING"};
+
+    /** Name of the script letter for a glyph code point (PUA), or null if it is not a script glyph. */
+    public static String scriptLetterName(int codePoint) {
+        if (codePoint >= 0xE000 && codePoint < 0xE000 + ENO_NAMES.length) return ENO_NAMES[codePoint - 0xE000];
+        if (codePoint >= 0xE100 && codePoint < 0xE100 + RLY_NAMES.length) return RLY_NAMES[codePoint - 0xE100];
+        return null;
+    }
 
     public static List<List<KeySpec>> buildScriptAlpha(int script, boolean includeNumberRow, int variant) {
         if (script != SCRIPT_ENOCHIAN && script != SCRIPT_RLYEH) return buildAlpha(includeNumberRow, variant);

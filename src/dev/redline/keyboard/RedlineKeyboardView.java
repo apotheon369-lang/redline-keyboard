@@ -59,6 +59,7 @@ public final class RedlineKeyboardView extends ViewGroup {
         void onSwipeGesture(float[] xs, float[] ys, int count, float keyWidth, int shiftState);
         void onKeyGeometryChanged(float[] centersX, float[] centersY, float keyWidth);
         void onVoiceToggle();
+        void onLinkGrab();
         void onShiftToggle();
         void onShiftLock();
         void onCtrlToggle();
@@ -84,7 +85,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         MARKDOWN,
         EDITING,
         ULTRON_MENU,
-        ARCADE
+        ARCADE,
+        ARCADE2
     }
 
     public static final int SHIFT_OFF = 0;
@@ -147,6 +149,7 @@ public final class RedlineKeyboardView extends ViewGroup {
     private RedlineSoundEngine soundEngine;
     private RedlinePrefs prefsRef;
     private RedlineArcadeGame arcadeGame;
+    private RedlineSideScrollerGame sideScrollerGame;
     private final RectF[] ultronMenuRects = new RectF[6];
     private final RectF[] ultronTabRects = new RectF[3];
     private int ultronMenuTab = 0;
@@ -444,12 +447,11 @@ public final class RedlineKeyboardView extends ViewGroup {
             return;
         }
         if (pressedKey.code == KeySpec.CODE_SPACE) {
-            if (listener != null) {
-                listener.onHaptic(false);
-                listener.onSwitchIme();
-            }
+            // Long-hold space cycles the script: LATIN -> ENOCHIAN -> R'LYEHIAN -> LATIN.
+            // The space key shows the active script's name; the system nav-bar keyboard icon still switches IMEs.
+            if (listener != null) listener.onHaptic(false);
             resetTouchState();
-            invalidate();
+            cycleScript();
             return;
         }
         if (pressedKey.altCode != 0) {
@@ -550,6 +552,16 @@ public final class RedlineKeyboardView extends ViewGroup {
         return arcadeGame;
     }
 
+    private RedlineSideScrollerGame ensureSideScrollerGame() {
+        if (sideScrollerGame == null) {
+            sideScrollerGame = new RedlineSideScrollerGame(getContext());
+            if (prefsRef != null) {
+                sideScrollerGame.applySettings(prefsRef);
+            }
+        }
+        return sideScrollerGame;
+    }
+
     public void setListener(Listener listener) {
         boolean changed = (this.listener != listener);
         this.listener = listener;
@@ -571,6 +583,9 @@ public final class RedlineKeyboardView extends ViewGroup {
         releaseDeckCache();
         if (arcadeGame != null) {
             arcadeGame.release();
+        }
+        if (sideScrollerGame != null) {
+            sideScrollerGame.release();
         }
     }
 
@@ -656,15 +671,24 @@ public final class RedlineKeyboardView extends ViewGroup {
         if (arcadeGame != null) {
             arcadeGame.suspend();
         }
+        if (sideScrollerGame != null) {
+            sideScrollerGame.suspend();
+        }
     }
 
     /** True while the arcade panel owns the key area (volume keys then drive the game). */
     public boolean isArcadeActive() {
-        return panelMode == PanelMode.ARCADE;
+        return panelMode == PanelMode.ARCADE || panelMode == PanelMode.ARCADE2;
     }
 
     /** Volume down = BURST / confirm, volume up = pause. */
     public void arcadeVolumeKey(boolean volumeDown) {
+        if (panelMode == PanelMode.ARCADE2) {
+            if (sideScrollerGame == null) return;
+            sideScrollerGame.onVolumeKey(volumeDown, arcadeHost);
+            postInvalidateOnAnimation();
+            return;
+        }
         if (panelMode != PanelMode.ARCADE || arcadeGame == null) return;
         arcadeGame.onVolumeKey(volumeDown, arcadeHost);
         postInvalidateOnAnimation();
@@ -678,6 +702,9 @@ public final class RedlineKeyboardView extends ViewGroup {
         this.prefsRef = prefs;
         if (arcadeGame != null) {
             arcadeGame.applySettings(prefs);
+        }
+        if (sideScrollerGame != null) {
+            sideScrollerGame.applySettings(prefs);
         }
         skin.load(prefs);
         showAltHints = prefs.isSkinHints();
@@ -1042,7 +1069,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         bakeAllKeyMetrics();
         markDeckDirty();
 
-        if (panelMode != PanelMode.NONE && panelMode != PanelMode.ULTRON_MENU && panelMode != PanelMode.ARCADE) {
+        if (panelMode != PanelMode.NONE && panelMode != PanelMode.ULTRON_MENU && panelMode != PanelMode.ARCADE
+                && panelMode != PanelMode.ARCADE2) {
             rebuildPanelItems();
         }
     }
@@ -1301,7 +1329,7 @@ public final class RedlineKeyboardView extends ViewGroup {
     private void layoutSuggestionChipsOnly() {
         suggestionChipCount = 0;
         if (panelMode == PanelMode.EDITING || panelMode == PanelMode.ARCADE
-                || panelMode == PanelMode.ULTRON_MENU) return;
+                || panelMode == PanelMode.ARCADE2 || panelMode == PanelMode.ULTRON_MENU) return;
 
         float xL = suggestionsAreaLeft;
         float xR = suggestionsAreaRight;
@@ -1375,7 +1403,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         boolean active;
         switch (tool) {
             case CLIP: active = panelMode == PanelMode.CLIPBOARD; break;
-            case ULTRON: active = panelMode == PanelMode.ULTRON_MENU || panelMode == PanelMode.ARCADE; break;
+            case ULTRON: active = panelMode == PanelMode.ULTRON_MENU || panelMode == PanelMode.ARCADE
+                    || panelMode == PanelMode.ARCADE2; break;
             case MATH: active = panelMode == PanelMode.MATH; break;
             case MARKDOWN: active = panelMode == PanelMode.MARKDOWN; break;
             case EMOJI: active = panelMode == PanelMode.EMOJI; break;
@@ -1440,7 +1469,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             this.panelOverscrollY = 0f;
             if (mode == PanelMode.ULTRON_MENU) {
                 layoutUltronMenu();
-            } else if (mode != PanelMode.EDITING && mode != PanelMode.ARCADE) {
+            } else if (mode != PanelMode.EDITING && mode != PanelMode.ARCADE && mode != PanelMode.ARCADE2) {
                 rebuildPanelItems();
             }
         }
@@ -1476,7 +1505,8 @@ public final class RedlineKeyboardView extends ViewGroup {
             float botH = gridH - gap * 2f - heroH - midH;
             float halfW = (gridW - gap) * 0.5f;
 
-            ultronMenuRects[0].set(left, gridTop, left + gridW, gridTop + heroH);
+            ultronMenuRects[0].set(left, gridTop, left + halfW, gridTop + heroH);
+            ultronMenuRects[4].set(left + halfW + gap, gridTop, left + gridW, gridTop + heroH);
             float midTop = gridTop + heroH + gap;
             ultronMenuRects[1].set(left, midTop, left + halfW, midTop + midH);
             ultronMenuRects[2].set(left + halfW + gap, midTop, left + gridW, midTop + midH);
@@ -1512,7 +1542,7 @@ public final class RedlineKeyboardView extends ViewGroup {
         panelOverscrollY = 0f;
         if (panelMode == PanelMode.NONE || panelMode == PanelMode.EDITING
                 || panelMode == PanelMode.ULTRON_MENU || panelMode == PanelMode.ARCADE
-                || keyAreaRect.width() <= 0f) {
+                || panelMode == PanelMode.ARCADE2 || keyAreaRect.width() <= 0f) {
             return;
         }
 
@@ -1879,6 +1909,12 @@ public final class RedlineKeyboardView extends ViewGroup {
                 RedlineArcadeGame game = ensureArcadeGame();
                 game.updateAndDraw(c, keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, keyAreaRect.bottom, arcadeHost);
                 if (game.needsFrame() || needsNextFrame) postInvalidateOnAnimation();
+                return;
+            }
+            if (panelMode == PanelMode.ARCADE2) {
+                RedlineSideScrollerGame game2 = ensureSideScrollerGame();
+                game2.updateAndDraw(c, keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, keyAreaRect.bottom, arcadeHost);
+                if (game2.needsFrame() || needsNextFrame) postInvalidateOnAnimation();
                 return;
             }
             if (panelMode == PanelMode.ULTRON_MENU) {
@@ -2705,7 +2741,11 @@ public final class RedlineKeyboardView extends ViewGroup {
         if (text.length() > 2) {
             pw = Math.max(pw, 58f * dp);
         }
-        float ph = 52f * dp;
+        // Enochian / R'lyehian glyphs: show the letter's name under it (Font Chamber style)
+        String letterName = (!swipeUpTriggered && !text.isEmpty())
+                ? KeyboardLayouts.scriptLetterName(text.codePointAt(0)) : null;
+        if (letterName != null) pw = Math.max(pw, 64f * dp);
+        float ph = (letterName != null ? 62f : 52f) * dp;
         float cx = key.drawRect.centerX();
         float minL = toolbarRect.left + 4f * dp;
         float maxL = Math.max(minL, toolbarRect.right - pw - 4f * dp);
@@ -2751,7 +2791,24 @@ public final class RedlineKeyboardView extends ViewGroup {
         pText.setTypeface(faceFor(text, keyTypeface));
         c.save();
         c.clipRect(previewRect.left + 3f * dp, previewRect.top, previewRect.right - 3f * dp, previewRect.bottom);
-        drawFittedLabel(c, text, previewRect, pText);
+        if (letterName != null) {
+            float fullBottom = previewRect.bottom;
+            float nameH = Math.min(16f * dp, previewRect.height() * 0.32f);
+            previewRect.bottom = fullBottom - nameH;
+            drawFittedLabel(c, text, previewRect, pText);
+            previewRect.bottom = fullBottom;
+            Paint.Align prevAlign = pSmall.getTextAlign();
+            Typeface prevFace = pSmall.getTypeface();
+            pSmall.setColor(theme.accentPrimary);
+            pSmall.setTypeface(keyTypeface);
+            pSmall.setTextAlign(Paint.Align.CENTER);
+            pSmall.setTextSize(Math.min(10f * dp, nameH * 0.8f));
+            c.drawText(letterName, previewRect.centerX(), fullBottom - nameH * 0.3f, pSmall);
+            pSmall.setTextAlign(prevAlign);
+            pSmall.setTypeface(prevFace);
+        } else {
+            drawFittedLabel(c, text, previewRect, pText);
+        }
         c.restore();
         c.restore();
 
@@ -2880,6 +2937,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         if (ultronMenuTab == 0) {
             drawUltronCard(c, ultronMenuRects[0], "FIREWALL",
                     "Launch pixel shooter", theme.accentPrimary, true);
+            drawUltronCard(c, ultronMenuRects[4], "STARFRONT VANGUARD",
+                    "Launch side-scroller", theme.accentSecondary, true);
             drawUltronCard(c, ultronMenuRects[1],
                     ultronHyperMode ? "HYPER MODE" : "STANDARD MODE",
                     "Tap to switch", theme.accentSecondary, false);
@@ -2956,6 +3015,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                     if (listener != null) listener.onHaptic(true);
                     switch (i) {
                         case 0:
+                            if (sideScrollerGame != null) sideScrollerGame.suspend();
                             panelMode = PanelMode.ARCADE;
                             ensureArcadeGame().start(keyAreaRect.left, keyAreaRect.top,
                                     keyAreaRect.right, keyAreaRect.bottom, ultronHyperMode);
@@ -2981,6 +3041,16 @@ public final class RedlineKeyboardView extends ViewGroup {
                             invalidate();
                             return;
                         }
+                        case 4: // STARFRONT VANGUARD side-scroller
+                            if (arcadeGame != null) arcadeGame.suspend();
+                            panelMode = PanelMode.ARCADE2;
+                            ensureSideScrollerGame().start(keyAreaRect.left, keyAreaRect.top,
+                                    keyAreaRect.right, keyAreaRect.bottom);
+                            if (soundEngine != null) soundEngine.playPowerup();
+                            layoutToolbar(getWidth());
+                            markDeckDirty();
+                            invalidate();
+                            return;
                         case 3: // Back to Keys
                         default:
                             panelMode = PanelMode.NONE;
@@ -3266,6 +3336,15 @@ public final class RedlineKeyboardView extends ViewGroup {
                 return true;
             }
             ensureArcadeGame().onTouch(e, arcadeHost);
+            postInvalidateOnAnimation();
+            return true;
+        }
+        if (panelMode == PanelMode.ARCADE2) {
+            if (action == MotionEvent.ACTION_DOWN && y <= toolbarRect.bottom) {
+                handleToolbarTap(x, y);
+                return true;
+            }
+            ensureSideScrollerGame().onTouch(e, arcadeHost);
             postInvalidateOnAnimation();
             return true;
         }
@@ -3822,6 +3901,9 @@ public final class RedlineKeyboardView extends ViewGroup {
                 markDeckDirty();
                 invalidate();
                 if (listener != null) listener.onVoiceToggle();
+                break;
+            case LINK:
+                if (listener != null) listener.onLinkGrab();
                 break;
             case NONE: break;
         }
