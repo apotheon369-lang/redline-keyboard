@@ -14,7 +14,8 @@
 </p>
 
 <p align="center">
-  <a href="https://apotheon369-lang.github.io/redline-keyboard/"><b>Live pitch page</b></a> ·
+  <a href="https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.0.0/RedlineKeyboard-v6.0.0.apk"><b>Download APK (v6.0.0)</b></a> ·
+  <a href="https://apotheon369-lang.github.io/redline-keyboard/"><b>Live demo &amp; install page</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="#install">Install</a> ·
@@ -92,10 +93,38 @@ You can check the privacy claim yourself in [`AndroidManifest.xml`](AndroidManif
 
 ## Install
 
-1. Download the APK from [Releases](https://github.com/apotheon369-lang/redline-keyboard/releases), or build it with the steps below.
-2. Open **Redline Keyboard**. The Quick Setup Wizard takes you to Android's keyboard settings.
-3. Turn on Redline, then choose it as your input method. The status badge changes to **● ACTIVE**.
-4. Pick a theme and a backdrop, shape and move your keys, and import a font. Every change shows in the live preview.
+**Direct APK Download:** [RedlineKeyboard-v6.0.0.apk (2.3 MB)](https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.0.0/RedlineKeyboard-v6.0.0.apk) · [All Releases](https://github.com/apotheon369-lang/redline-keyboard/releases)
+
+`SHA-256: 43aa7ba1209e57841d9f1fc1f10bd2bd599003246b0abcc0d3862f68842c5f20`
+
+### 1. Allow "Install Unknown Apps" (by Phone Brand)
+
+- **Motorola (Moto — Android 11–15)**
+  1. Download `RedlineKeyboard-v6.0.0.apk` (tap **Download anyway** if Chrome warns you).
+  2. Open **Settings → Apps → Special app access → Install unknown apps**.
+  3. Select **Chrome** (or **Files by Google**) → toggle **Allow from this source** **ON**.
+  4. Open **Files → Downloads**, tap `RedlineKeyboard-v6.0.0.apk`, and tap **Install**.
+
+- **Samsung Galaxy (One UI 5 / 6 / 7)**
+  1. *(One UI 6+ only)* Open **Settings → Security and privacy → Auto Blocker** and turn **Auto Blocker** **OFF** temporarily.
+  2. Open **Settings → Apps → `⋮` (top right) → Special access → Install unknown apps**.
+  3. Toggle **ON** for **Chrome**, **Samsung Internet**, or **My Files**.
+  4. Open **My Files → Downloads**, tap `RedlineKeyboard-v6.0.0.apk`, and tap **Install**.
+  5. *(Optional)* Turn **Auto Blocker** back **ON** afterward.
+
+- **Google Pixel (Stock Android 11–16)**
+  1. Download `RedlineKeyboard-v6.0.0.apk` (tap **Download anyway** if prompted).
+  2. Open **Settings → Apps → Special app access → Install unknown apps**.
+  3. Select **Chrome** (or **Files**) → toggle **Allow from this source** **ON**.
+  4. Tap the finished download notification (or **Files → Downloads**) → tap **Install**.
+
+### 2. If Google Play Protect Prompts You
+Tap **More details → Install anyway** (verify with PIN/fingerprint). You do **not** need to disable Play Protect globally.
+
+### 3. Activate Redline Keyboard
+1. Open **Redline Keyboard** and follow the Quick Setup Wizard (or go to **Settings → System → Keyboard → On-screen keyboard** on Moto/Pixel, or **Settings → General management → Keyboard list and default** on Samsung).
+2. Turn **Redline Keyboard** **ON**, then choose it as your active input method until the badge reads **● ACTIVE**.
+3. Pick a theme and backdrop, shape and move keys in Key Studio, or import any custom font.
 
 ## Build
 

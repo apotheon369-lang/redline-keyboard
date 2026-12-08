@@ -85,6 +85,21 @@ td:first-child{color:var(--mut);white-space:nowrap}
 .btn.lit{background:var(--acc);color:var(--on);box-shadow:0 0 28px -4px var(--g1)}
 .btn.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 1px var(--edge)}
 .cta{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+.dl-box{background:var(--key);border:1px solid var(--edge);border-left:4px solid var(--acc);border-radius:18px;padding:22px;margin:20px 0 24px;display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between}
+.dl-meta{display:grid;gap:4px}
+.dl-meta code{font-family:"Share Tech Mono",monospace;font-size:12px;color:var(--mut);word-break:break-all}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0 14px}
+.tab{min-height:48px;padding:10px 18px;border-radius:12px;border:1px solid var(--edge);background:var(--key);color:var(--ink);font:700 15px Oxanium,sans-serif;cursor:pointer}
+.tab[aria-selected=true]{background:var(--acc);color:var(--on);border-color:var(--g1);box-shadow:0 0 20px -6px var(--g1)}
+.guide-panel{background:var(--key);border:1px solid var(--edge);border-radius:18px;padding:22px}
+.guide-panel[hidden]{display:none}
+.guide-panel h3{color:var(--g1);margin-bottom:10px}
+.guide-panel ol{margin:0;padding-left:22px;display:grid;gap:10px}
+.guide-panel li{color:var(--ink);line-height:1.55}
+.guide-panel strong{color:var(--on)}
+.guide-panel .warn{margin-top:14px;padding:12px 14px;border-radius:12px;background:#000;border:1px solid var(--edge);font-size:14px;color:var(--mut)}
+.pp-box{margin-top:16px;background:#000;border:1px solid var(--edge);border-left:4px solid var(--g2);border-radius:16px;padding:18px 20px}
+.pp-box h3{color:var(--g2);margin-bottom:8px;font-size:18px}
 ol.steps{counter-reset:s;list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}
 ol.steps li{counter-increment:s;background:var(--key);border:1px solid var(--edge);border-radius:16px;padding:20px}
 ol.steps li::before{content:counter(s);display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--acc);color:var(--on);font:800 18px Oxanium;margin-bottom:10px}
@@ -105,6 +120,10 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
     <h1>The keyboard that costs nothing and takes nothing.</h1>
     <p>Redline is a full Android keyboard with offline autocorrect, a personal memory that learns how you write, swipe, voice, 12 built-in text tools, 23 themes and a key designer. It is free and open source, it shows no ads, and the app does not ask for internet access.</p>
     <div class="price">$0 <small>forever · MIT licence · no account</small></div>
+    <div class="cta">
+      <a class="btn lit" href="https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.0.0/RedlineKeyboard-v6.0.0.apk">Download APK (v6.0.0 · 2.3 MB)</a>
+      <a class="btn ghost" href="#install">How to Install (Moto / Samsung / Pixel)</a>
+    </div>
   </div>
   <div class="device" aria-label="Live Redline keyboard demo">
     <div class="field"><span id="out">Try me. Tap the keys, then change the theme</span></div>
@@ -170,16 +189,78 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
 </div></section>
 
 <section class="band" id="install"><div class="wrap">
-  <h2>Up and running in a minute</h2>
-  <ol class="steps">
-    <li><h3>Get the APK</h3><p>Download it from GitHub Releases, or build it yourself with <code>./build.sh</code>. You don't need Gradle.</p></li>
-    <li><h3>Enable Redline</h3><p>Open the app and the Quick Setup Wizard takes you to Android's keyboard settings.</p></li>
-    <li><h3>Switch to it</h3><p>Choose Redline Keyboard as your input method. The status badge changes to ACTIVE.</p></li>
-    <li><h3>Make it yours</h3><p>Pick a theme and a backdrop, shape and move your keys, import a font. Every change shows in the live preview as you make it.</p></li>
+  <h2>Download &amp; Install Guide</h2>
+  <p style="color:var(--mut)">Because Redline Keyboard is distributed directly (no Play Store account or tracking), Android asks you to allow installs from your browser once. Pick your phone brand below for exact menus.</p>
+
+  <div class="dl-box">
+    <div class="dl-meta">
+      <h3>Redline Keyboard v6.0.0 (Android 8.0+)</h3>
+      <span class="note">2.3 MB · Signed Release APK · Zero internet permission</span>
+      <code>SHA-256: 43aa7ba1209e57841d9f1fc1f10bd2bd599003246b0abcc0d3862f68842c5f20</code>
+    </div>
+    <div class="cta">
+      <a class="btn lit" href="https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.0.0/RedlineKeyboard-v6.0.0.apk">Download APK (2.3 MB)</a>
+      <a class="btn ghost" href="https://github.com/apotheon369-lang/redline-keyboard/releases/latest">Release Notes</a>
+    </div>
+  </div>
+
+  <h3>Step 1 — Allow "Install Unknown Apps" (Pick Your Phone)</h3>
+  <div class="tabs" role="tablist" aria-label="Android phone brand install instructions">
+    <button class="tab" role="tab" aria-selected="true" aria-controls="p-moto" id="t-moto">Motorola (Moto)</button>
+    <button class="tab" role="tab" aria-selected="false" aria-controls="p-samsung" id="t-samsung">Samsung Galaxy</button>
+    <button class="tab" role="tab" aria-selected="false" aria-controls="p-pixel" id="t-pixel">Google Pixel</button>
+  </div>
+
+  <div class="guide-panel" role="tabpanel" id="p-moto" aria-labelledby="t-moto">
+    <h3>Motorola (My UX / Hello UI · Android 11–15)</h3>
+    <ol>
+      <li>Tap <strong>Download APK</strong> above. If Chrome says <em>"File might be harmful"</em>, tap <strong>Download anyway</strong>.</li>
+      <li>Open <strong>Settings → Apps → Special app access → Install unknown apps</strong>.</li>
+      <li>Tap the app you used to download it (usually <strong>Chrome</strong> or <strong>Files by Google</strong>) and toggle <strong>Allow from this source</strong> → <strong>ON</strong>.</li>
+      <li>Open <strong>Files → Downloads</strong>, tap <strong>RedlineKeyboard-v6.0.0.apk</strong>, and tap <strong>Install</strong>.</li>
+      <li>Turn on the keyboard: open <strong>Redline Keyboard</strong> (or go to <strong>Settings → System → Keyboard → On-screen keyboard</strong>), toggle <strong>Redline Keyboard</strong> ON, and select it as your active keyboard.</li>
+    </ol>
+  </div>
+
+  <div class="guide-panel" role="tabpanel" id="p-samsung" aria-labelledby="t-samsung" hidden>
+    <h3>Samsung Galaxy (One UI 5 / 6 / 7)</h3>
+    <ol>
+      <li><strong>One UI 6+ only (important):</strong> Open <strong>Settings → Security and privacy → Auto Blocker</strong> and temporarily switch <strong>Auto Blocker</strong> → <strong>OFF</strong> (Samsung's Auto Blocker blocks all sideloaded APKs while enabled).</li>
+      <li>Tap <strong>Download APK</strong> above. If prompted <em>"File might be harmful"</em>, tap <strong>Download anyway</strong>.</li>
+      <li>Open <strong>Settings → Apps → tap the ⋮ menu (top right) → Special access → Install unknown apps</strong>.</li>
+      <li>Toggle <strong>ON</strong> for <strong>Chrome</strong>, <strong>Samsung Internet</strong>, or <strong>My Files</strong>.</li>
+      <li>Open <strong>My Files → Downloads</strong>, tap <strong>RedlineKeyboard-v6.0.0.apk</strong>, and tap <strong>Install</strong>.</li>
+      <li>Turn on the keyboard: open <strong>Redline Keyboard</strong> (or go to <strong>Settings → General management → Keyboard list and default</strong>), toggle <strong>Redline Keyboard</strong> ON, and set it as your default keyboard.</li>
+    </ol>
+    <div class="warn">Tip: After Redline Keyboard is installed, you can switch Samsung <strong>Auto Blocker</strong> back ON if you like.</div>
+  </div>
+
+  <div class="guide-panel" role="tabpanel" id="p-pixel" aria-labelledby="t-pixel" hidden>
+    <h3>Google Pixel (Stock Android 11–16)</h3>
+    <ol>
+      <li>Tap <strong>Download APK</strong> above. If Chrome asks <em>"File might be harmful"</em>, tap <strong>Download anyway</strong>.</li>
+      <li>Open <strong>Settings → Apps → Special app access → Install unknown apps</strong>.</li>
+      <li>Select <strong>Chrome</strong> (or <strong>Files</strong>) and toggle <strong>Allow from this source</strong> → <strong>ON</strong>.</li>
+      <li>Tap the finished download notification (or open <strong>Files → Downloads → RedlineKeyboard-v6.0.0.apk</strong>) and tap <strong>Install</strong>.</li>
+      <li>Turn on the keyboard: open <strong>Redline Keyboard</strong> (or go to <strong>Settings → System → Keyboard → On-screen keyboard</strong>), toggle <strong>Redline Keyboard</strong> ON, and switch to it via the keyboard icon when typing.</li>
+    </ol>
+  </div>
+
+  <div class="pp-box">
+    <h3>Step 2 — If Google Play Protect Pops Up</h3>
+    <p style="margin-bottom:6px">If Android shows <em>"Unsafe app blocked"</em> or <em>"Play Protect doesn't recognize this app's developer"</em>, that is normal for independently signed open-source APKs:</p>
+    <p style="margin:0;color:var(--ink)">Tap <strong>More details</strong> → tap <strong>Install anyway</strong> (confirm with your PIN or fingerprint). You do <strong>not</strong> need to turn Play Protect off globally.</p>
+  </div>
+
+  <ol class="steps" style="margin-top:22px">
+    <li><h3>Get the APK</h3><p>Tap Download above, or build it yourself with <code>./build.sh</code>. No Gradle required.</p></li>
+    <li><h3>Allow Unknown Apps</h3><p>Enable <em>Install unknown apps</em> for your browser/Files app using your phone brand tab above.</p></li>
+    <li><h3>Enable &amp; Switch</h3><p>Open Redline Keyboard, follow the Quick Setup Wizard, and choose Redline as your input method until it shows <strong>ACTIVE</strong>.</p></li>
+    <li><h3>Make it yours</h3><p>Pick a theme and backdrop, shape and move keys in Key Studio, or import any custom font.</p></li>
   </ol>
   <div class="cta" style="margin-top:28px">
-    <a class="btn lit" href="https://github.com/apotheon369-lang/redline-keyboard">View on GitHub</a>
-    <a class="btn ghost" href="https://github.com/apotheon369-lang/redline-keyboard/releases">Releases</a>
+    <a class="btn lit" href="https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.0.0/RedlineKeyboard-v6.0.0.apk">Download RedlineKeyboard-v6.0.0.apk</a>
+    <a class="btn ghost" href="https://github.com/apotheon369-lang/redline-keyboard">View Source on GitHub</a>
   </div>
 </div></section>
 
@@ -259,6 +340,8 @@ let start=0;try{const s=+localStorage.getItem("rl-theme");if(s>=0&&s<T.length)st
 apply(start);
 document.getElementById("copy").addEventListener("click",async()=>{const t=[...document.querySelectorAll("#pitchtext p")].map(p=>p.textContent).join("\n\n");const n=document.getElementById("copied");
  try{await navigator.clipboard.writeText(t);n.textContent="Copied."}catch(_){n.textContent="Copy blocked here. Select the text instead."}});
+const tabs=[...document.querySelectorAll(".tab")];
+tabs.forEach(tb=>tb.addEventListener("click",()=>{tabs.forEach(x=>{const on=x===tb;x.setAttribute("aria-selected",on);document.getElementById(x.getAttribute("aria-controls")).hidden=!on})}));
 }
 </script>
 </body>
