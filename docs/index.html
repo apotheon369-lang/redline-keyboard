@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Redline Keyboard — Free</title>
-<meta name="claude:search" content="A sales pitch page for Redline Keyboard, a free, offline Android keyboard. Visitors type on a live on-screen keyboard and recolour it through twelve built-in themes, then read the features, the privacy proof from the app manifest, a spec sheet and a ready-to-read 30-second pitch. Dark neon product landing page, like an app store hero.">
+<meta name="claude:search" content="A sales pitch page for Redline Keyboard, a free, offline Android keyboard. Visitors type on a live on-screen keyboard and recolour it through 23 built-in themes, then read the features, the privacy proof from the app manifest, a spec sheet and a ready-to-read 30-second pitch. Dark neon product landing page, like an app store hero.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Oxanium:wght@500;700;800&family=Inter:wght@400;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet">
 <style>
@@ -103,7 +103,7 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
 <header class="band hero"><div class="wrap">
   <div class="lead">
     <h1>The keyboard that costs nothing and takes nothing.</h1>
-    <p>Redline is a full Android keyboard with offline autocorrect, swipe typing, voice, a private clipboard, 12 themes, a key designer and a shooter game in the spacebar. It is free and open source, it shows no ads, and the app does not ask for internet access.</p>
+    <p>Redline is a full Android keyboard with offline autocorrect, a personal memory that learns how you write, swipe, voice, 12 built-in text tools, 23 themes and a key designer. It is free and open source, it shows no ads, and the app does not ask for internet access.</p>
     <div class="price">$0 <small>forever · MIT licence · no account</small></div>
   </div>
   <div class="device" aria-label="Live Redline keyboard demo">
@@ -127,7 +127,7 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
 
 <section class="band" id="features"><div class="wrap">
   <h2>What you get for free</h2>
-  <p style="color:var(--mut)">These features are all in the source code: 23 Java classes and 28,479 lines.</p>
+  <p style="color:var(--mut)">These features are all in the source code: 27 Java classes and 32,390 lines.</p>
   <div class="grid" id="feat"></div>
 </div></section>
 
@@ -135,7 +135,7 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
   <div>
     <h2>Private because it can't send anything</h2>
     <p>Most keyboards say they respect your privacy. With Redline you can check it yourself. Open <code>AndroidManifest.xml</code> and you'll find two permissions: vibration for key feedback and the microphone for voice typing, which only turns on when you tap the mic.</p>
-    <p>Learned words, clipboard history and settings stay on the device. Incognito mode stops learning across autocorrect, bigrams, clipboard and voice. Clipboard items that look sensitive, such as one-time codes, card numbers, tokens and passwords, expire after 90 seconds.</p>
+    <p>Learned words, clipboard history and settings stay on the device. Super Memory doesn't learn from password, URL or email fields, or from anything that looks like an email, a link, a card or phone number, or a one-time code. It's also kept out of Android backups and device transfers. Incognito mode stops all learning. Clipboard items that look sensitive, such as one-time codes, card numbers, tokens and passwords, expire after 90 seconds.</p>
   </div>
   <div class="perm" aria-label="Permissions in the manifest">
     <div class="ok">// AndroidManifest.xml, v6.0.0</div>
@@ -162,7 +162,7 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
     <h2>The 30-second pitch</h2>
     <blockquote id="pitchtext">
       <p>Your keyboard sees every password, message and search you type. Most of them want an account, an internet connection or a subscription.</p>
-      <p>Redline wants none of those. It's a complete Android keyboard with offline autocorrect from an 18,000-word dictionary, real swipe typing, voice dictation, a clipboard that wipes secrets after 90 seconds, twelve hand-tuned themes and a studio for designing your own keys. There's even an arcade shooter with 18 bosses hidden in the spacebar.</p>
+      <p>Redline wants none of those. It's a complete Android keyboard with offline autocorrect from a 75,000-word dictionary and a memory that learns how you write, without your words ever leaving the phone. It also has swipe and voice typing, a calculator and unit converter built into the keys, a clipboard that wipes secrets after 90 seconds, 23 themes, and a studio where you can reshape and move every key.</p>
       <p>It costs nothing, it shows no ads and it never goes online. It's the best keyboard you'll ever pay zero for.</p>
     </blockquote>
     <div class="cta" style="justify-content:flex-start"><button class="btn dark" id="copy">Copy pitch</button><span id="copied" class="note" style="color:var(--on);align-self:center" aria-live="polite"></span></div>
@@ -175,7 +175,7 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
     <li><h3>Get the APK</h3><p>Download it from GitHub Releases, or build it yourself with <code>./build.sh</code>. You don't need Gradle.</p></li>
     <li><h3>Enable Redline</h3><p>Open the app and the Quick Setup Wizard takes you to Android's keyboard settings.</p></li>
     <li><h3>Switch to it</h3><p>Choose Redline Keyboard as your input method. The status badge changes to ACTIVE.</p></li>
-    <li><h3>Make it yours</h3><p>Pick a theme, shape your keys in Key Studio, import a font. Every change shows in the live preview as you make it.</p></li>
+    <li><h3>Make it yours</h3><p>Pick a theme and a backdrop, shape and move your keys, import a font. Every change shows in the live preview as you make it.</p></li>
   </ol>
   <div class="cta" style="margin-top:28px">
     <a class="btn lit" href="https://github.com/apotheon369-lang/redline-keyboard">View on GitHub</a>
@@ -189,37 +189,48 @@ footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
 {
 const T=[
  ["REDLINE NEON","Obsidian base · Sith crimson · Soft-pink labels","#060002","#16070B","#4A1B29","#C8102E","#FFF2F5","#FFEBF0","#FF3855","#FF7A90"],
+ ["OMEGA SOVEREIGN","Abyssal OLED · Sovereign crimson · Quantum cyan","#030004","#120610","#4F1830","#D91438","#FFF5F8","#FFEFF4","#FF244C","#00F0FF"],
  ["SITH PLASMA","Pure AMOLED black · Saber scarlet · Molten gold","#000000","#0D0707","#4D2118","#D61C22","#FFF8F0","#FFF2E2","#FF3E2E","#FFB830"],
  ["CYBER PULSE","Deep void · Hot neon magenta · Electric cyan","#03040A","#0F1020","#33345E","#C40C68","#FFFFFF","#F4F6FF","#FF429E","#00F5FF"],
+ ["AXIOM VOID","Calculus obsidian · Ultraviolet · Surgical crimson","#020306","#101120","#3E3468","#6E35E8","#FFFFFF","#F3EEFF","#B388FF","#FF365F"],
  ["AMBER CRT","Pitch black · Phosphor amber · Overdrive red","#040402","#13100A","#45361B","#FFA800","#080500","#FFF3D6","#FFB41F","#FF6652"],
  ["MATRIX NEON","Pure void · Laser emerald · Hyper cyan","#020504","#0B1410","#204736","#00E676","#02140A","#E8FFF2","#00FF88","#00E5FF"],
- ["STEALTH OPS","Pitch black · Tactical steel · Surgical crimson","#000000","#0E0E13","#323246","#C61C34","#FFFFFF","#EFEFF6","#FF4258","#FFB41F"],
+ ["TOXIC SIGIL","Swamp black · Radioactive sigil · Acid lime","#020602","#0C160C","#2C4A22","#7CFF2B","#061200","#EFFFE6","#9CFF3A","#D4FF3A"],
+ ["ABYSS TEAL","Trench black · Bioluminescent teal · Deep-sea rose","#010607","#081517","#1A4448","#14B8A6","#001412","#E6FFFC","#2EF2D8","#FF2A6A"],
  ["APEX TITANIUM","Machined gunmetal · Ice silver · Cobalt laser","#090B10","#171C26","#38455C","#2563EB","#FFFFFF","#F2F6FF","#52A8FF","#7CE8FF"],
+ ["VIOLET HEX","Witch-light violet · Hexed magenta · Void ink","#06030C","#150D24","#45306E","#7C3AED","#FFFFFF","#F3EBFF","#B388FF","#FF2A8C"],
  ["SOLAR ECLIPSE","Corona void · Molten gold · Ultraviolet rim","#05030A","#140E21","#423061","#FF9500","#0D0600","#FFF6E6","#FFB830","#BC80FF"],
- ["ARCTIC DAYLIGHT","Porcelain daylight · Deep ink · WCAG AAA","#E2E8F0","#FFFFFF","#B0C0D4","#0A54C2","#FFFFFF","#0B1320","#0A54C2","#C4143C"],
+ ["AETHERIUM GOLD","Carbon void · Machined bullion · Ice plasma","#040406","#141319","#4D3F22","#E5AD2E","#090702","#FFF8E8","#F5C451","#56E3FF"],
+ ["GOLD RELIC","Reliquary black · Gilded sigils · Martyr red","#060402","#17110A","#5A4218","#D4A017","#120C00","#FFF6DC","#FFC93A","#FF3A3A"],
+ ["OBSIDIAN EMBER","Volcanic glass · Forge ember · Crimson spark","#050303","#151010","#4A2A1C","#E0561A","#120500","#FFEFE2","#FF6A1F","#FF2A44"],
+ ["BLOODMOON","Eclipse black · Arterial red · Blood-orange halo","#080102","#1C0508","#5A1620","#B3121F","#FFF0F0","#FFE3E0","#FF2E2E","#FF7A3D"],
+ ["STEALTH OPS","Pitch black · Tactical steel · Surgical crimson","#000000","#0E0E13","#323246","#C61C34","#FFFFFF","#EFEFF6","#FF4258","#FFB41F"],
  ["SAKURA CARBON","Charcoal weave · Blossom rose · Pearl ink","#0A080B","#1B151D","#4A354E","#D4326E","#FFFFFF","#FFF2F6","#FF7EB6","#FFC1DC"],
+ ["ROSE GRIMOIRE","Vellum night · Thorned rose · Pale petal ink","#080306","#1C0B15","#5A2A48","#C2185B","#FFFFFF","#FFEAF3","#FF5C9A","#FFB3CF"],
+ ["MATERIAL YOU","Follows your Android 12+ wallpaper","#0E0C13","#1E1A29","#453B5E","#D0BCFF","#1D1138","#F4EEFF","#D0BCFF","#EFB8C8"],
  ["GHOST MONO","Pure AMOLED black · Stark white · Surgical silver","#000000","#111111","#3D3D3D","#ECECEC","#080808","#FFFFFF","#FFFFFF","#CCCCCC"],
- ["MATERIAL YOU","Follows your Android 12+ wallpaper","#0E0C13","#1E1A29","#453B5E","#D0BCFF","#1D1138","#F4EEFF","#D0BCFF","#EFB8C8"]];
+ ["PURE OLED","True black · Red-on-black labels · No wasted glow","#000000","#000000","#3A0A12","#FF1E3C","#000000","#FF2A44","#FF1E3C","#FF8FA3"],
+ ["ARCTIC DAYLIGHT","Porcelain daylight · Deep ink · WCAG AAA","#E2E8F0","#FFFFFF","#B0C0D4","#0A54C2","#FFFFFF","#0B1320","#0A54C2","#C4143C"]];
 const V=["--bg","--key","--edge","--acc","--on","--ink","--g1","--g2"];
 const ic={
  bolt:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',swipe:'<path d="M3 17c4-8 7 2 10-6s5-2 8-6"/>',mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
  lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',palette:'<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1.5"/><circle cx="12" cy="7" r="1.5"/><circle cx="16" cy="10" r="1.5"/>',
  key:'<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/>',font:'<path d="M4 20 10 4h4l6 16M7 13h10"/>',term:'<path d="m4 7 5 5-5 5M12 18h8"/>',
- sigma:'<path d="M18 4H6l6 8-6 8h12"/>',rune:'<path d="M12 2v20M5 7l14 10M19 7 5 17"/>',ship:'<path d="M12 2 4 20l8-4 8 4z"/>',sound:'<path d="M3 10v4h4l5 4V6L7 10zM16 8a5 5 0 0 1 0 8M19 5a9 9 0 0 1 0 14"/>'};
+ sigma:'<path d="M18 4H6l6 8-6 8h12"/>',rune:'<path d="M12 2v20M5 7l14 10M19 7 5 17"/>',ship:'<path d="M12 2 4 20l8-4 8 4z"/>',brain:'<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 2 5 3 3 0 0 0 6 1V5a3 3 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-2 5 3 3 0 0 1-6 1"/>',spark:'<path d="M12 3v4M12 17v4M3 12h4M17 12h4M6 6l2.5 2.5M15.5 15.5 18 18M6 18l2.5-2.5M15.5 8.5 18 6"/>',sound:'<path d="M3 10v4h4l5 4V6L7 10zM16 8a5 5 0 0 1 0 8M19 5a9 9 0 0 1 0 14"/>'};
 const F=[
- ["bolt","Offline autocorrect","An 18,167-word frequency-ranked dictionary with typo correction that takes under 0.3 ms, next-word prediction and a fix for missed spaces. No cloud.","#FF3855"],
+ ["bolt","Offline autocorrect","A 75,000-word frequency-ranked dictionary that keeps proper casing (London, iPhone), corrects typos in under 0.3 ms and fixes missed spaces. Nothing goes to the cloud.","#FF3855"],
+ ["brain","Super Memory","A personal language model that runs on your phone. It learns your words, names and phrases, predicts the next word, and won't repeat a correction you undid. You can browse it, export it or wipe it.","#B388FF"],
+ ["sigma","AXIOM commands","12 offline text tools on the keyboard: calculator, unit converter, 7 case styles, JSON formatter, Base64, URL encode, hash, sort, word count, stats, time and prompt Forge.","#FFB830"],
  ["swipe","Glide typing","A SHARK2 and dynamic-programming swipe decoder with corner detection, drawn as a neon trail at 120 Hz.","#00F5FF"],
- ["mic","Voice dictation","Tap the mic and talk. It uses Android's built-in speech recogniser, with a session watchdog and a speech gate.","#FFB830"],
+ ["mic","Voice dictation","Tap the mic and talk. It uses Android's built-in speech recogniser, with a live equaliser display.","#FF7A3D"],
  ["lock","Clipboard vault","Clipboard history stays on the phone, with pinning and search. Codes, card numbers and tokens expire in 90 seconds.","#00FF88"],
- ["palette","12 themes and Material You","AMOLED blacks, a daylight theme that meets WCAG AAA, and a Material You theme that follows your wallpaper.","#BC80FF"],
- ["key","Key Studio","Design the keycaps: shape, texture, shadow, depth, gap, border and press effects, with a live WYSIWYG preview.","#FF7EB6"],
- ["font","Font Studio","14 bundled typefaces, from terminal mono to blackletter. You can also import any .ttf or .otf up to 12 MB.","#52A8FF"],
- ["term","Dev and Termux deck","A terminal bar with Esc, Tab, Ctrl, arrows and the symbols developers use. ;key snippets expand as you type.","#7CE8FF"],
- ["sigma","Writing and math keys","Math panels filtered so a missing glyph never shows up as an empty box, plus writing palettes for symbols the stock keyboard hides.","#FFA800"],
- ["rune","Script keyboards","An Enochian and R'lyehian script mode with bundled fonts, switched from the spacebar.","#D4326E"],
- ["ship","Arcade in the spacebar","Redline // Alien Overdrive: a fixed shooter with wave formations, 18 bosses, upgrades and hangar progression.","#FF429E"],
- ["sound","Synth key sounds","Key clicks synthesised at 48 kHz with a click-free envelope, played with no added latency.","#00E676"]];
-const S=[["Version","6.0.0"],["Platform","Android 8.0+ (API 26), targets Android 14 (API 34)"],["Size","About 2 MB APK"],["Permissions","VIBRATE, RECORD_AUDIO. No internet."],["Dictionary","18,167 curated words, frequency-ranked, offline"],["Themes","12 built in, including Material You on Android 12+"],["Fonts","14 bundled + custom .ttf/.otf import"],["Source","23 Java classes, 28,479 lines, no Gradle and no third-party libraries"],["Licence","MIT (code); SIL OFL / DejaVu (fonts)"],["Price","$0"]];
+ ["palette","23 themes and Material You","AMOLED blacks, Pure OLED, a daylight theme that meets WCAG AAA, and a Material You theme that follows your wallpaper.","#FF7EB6"],
+ ["key","Key Studio","Design every keycap's shape, texture, shadow, depth and press effect. You can also move and resize any single key.","#52A8FF"],
+ ["spark","Deck FX and motion","11 animated backdrops (Aurora, Starfield, Circuit, Embers and more), keys that react when you hit them, and a swipe afterimage. Built to stay inside a 120 Hz frame budget.","#2EF2D8"],
+ ["font","Font Studio","14 bundled typefaces, from terminal mono to blackletter. You can also import any .ttf or .otf up to 12 MB.","#F5C451"],
+ ["term","Dev and Termux deck","Esc, Tab, Ctrl, arrows and the symbols developers use. ;key snippets expand as you type.","#7CE8FF"],
+ ["rune","Writing, math and script keys","Unicode math panels with no empty-box glyphs, writing palettes, and Enochian and R'lyehian script modes.","#D4326E"]];
+const S=[["Version","6.0.0"],["Platform","Android 8.0+ (API 26), targets Android 14 (API 34)"],["Size","2.2 MB APK"],["Permissions","VIBRATE, RECORD_AUDIO. No internet."],["Dictionary","75,000 words, frequency-ranked, plus a 1,221-entry phrase table"],["Learning","Super Memory: on-device, 30-day recency decay, exportable"],["Themes","23 built in, including Material You on Android 12+"],["Backdrops","11 animated Deck FX backdrops"],["Fonts","14 bundled + custom .ttf/.otf import"],["Source","27 Java classes, 32,390 lines, no Gradle and no third-party libraries"],["Licence","MIT (code); SIL OFL / DejaVu (fonts)"],["Price","$0"]];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
 document.getElementById("feat").innerHTML=F.map(f=>`<div class="card" style="--c:${f[3]}"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ic[f[0]]}</svg></div><h3>${esc(f[1])}</h3><p>${esc(f[2])}</p></div>`).join("");
 document.getElementById("spec").innerHTML=S.map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join("");

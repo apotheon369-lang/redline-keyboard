@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/index.html"><b>Pitch page</b></a> ·
+  <a href="https://apotheon369-lang.github.io/redline-keyboard/"><b>Live pitch page</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#privacy">Privacy</a> ·
   <a href="#install">Install</a> ·
@@ -27,7 +27,7 @@
 
 > Your keyboard sees every password, message and search you type. Most of them want an account, an internet connection or a subscription.
 >
-> **Redline wants none of those.** It's a complete Android keyboard with offline autocorrect from an 18,000-word dictionary, real swipe typing, voice dictation, a clipboard that wipes secrets after 90 seconds, twelve hand-tuned themes and a studio for designing your own keys. There's even an arcade shooter with 18 bosses hidden in the spacebar.
+> **Redline wants none of those.** It's a complete Android keyboard with offline autocorrect from a 75,000-word dictionary and a memory that learns how you write, without your words ever leaving the phone. It also has swipe and voice typing, a calculator and unit converter built into the keys, a clipboard that wipes secrets after 90 seconds, 23 themes, and a studio where you can reshape and move every key.
 >
 > **It costs nothing, it shows no ads and it never goes online.** It's the best keyboard you'll ever pay zero for.
 
@@ -37,22 +37,32 @@
 |:---:|:---:|:---:|:---:|
 | **$0** | **0** | **0** | **0** |
 
+## What's new in 6.0.0
+
+- 🧠 **Super Memory:** a personal language model that runs on the phone
+- ∑ **AXIOM:** 12 offline text commands built into the keyboard
+- 📐 **Key Studio layout:** move and resize any single key
+- ✨ **Deck FX and motion:** 11 animated backdrops and keys that react when you hit them
+- 🎨 **11 new themes**, bringing the total to 23
+- 📚 **Dictionary up from 18,000 to 75,000 words**, with proper casing and a phrase table
+- The arcade modes have been removed, so the keyboard sticks to typing
+
 ## Features
 
 | | Feature | What it does |
 |:---:|---|---|
-| ⚡ | **Offline autocorrect** | An 18,167-word frequency-ranked dictionary with typo correction that takes under 0.3 ms, next-word prediction and a fix for missed spaces |
+| ⚡ | **Offline autocorrect** | A 75,000-word frequency-ranked dictionary that keeps proper casing (London, iPhone), corrects typos in under 0.3 ms and fixes missed spaces |
+| 🧠 | **Super Memory** | Learns your words, names and phrases with a 30-day recency decay and predicts the next word. It won't repeat a correction you undid. You can browse it, export it or wipe it |
+| ∑ | **AXIOM commands** | Calculator, unit converter, 7 case styles, JSON formatter, Base64, URL encode, hash, sort, word count, stats, time and prompt Forge |
 | 〰️ | **Glide typing** | A SHARK2 and dynamic-programming swipe decoder with corner detection, drawn as a neon trail at 120 Hz |
-| 🎙️ | **Voice dictation** | Android's built-in speech recogniser, with a session watchdog and a speech gate |
+| 🎙️ | **Voice dictation** | Android's built-in speech recogniser, with a live equaliser display |
 | 🔒 | **Clipboard vault** | Clipboard history stays on the phone, with pinning and search. One-time codes, card numbers, JWTs and API tokens expire in 90 seconds |
-| 🎨 | **12 themes** | Redline Neon, Sith Plasma, Cyber Pulse, Amber CRT, Matrix Neon, Stealth Ops, Apex Titanium, Solar Eclipse, Arctic Daylight (WCAG AAA), Sakura Carbon, Ghost Mono and Material You |
-| 🔑 | **Key Studio** | Keycap shape, texture, shadow, depth, gap, border and press effects, with a live WYSIWYG preview |
+| 🎨 | **23 themes** | Redline Neon, Omega Sovereign, Axiom Void, Toxic Sigil, Abyss Teal, Bloodmoon, Gold Relic, Rose Grimoire, Pure OLED, Arctic Daylight (WCAG AAA), Material You and 12 more |
+| 🔑 | **Key Studio** | Keycap shape, texture, shadow, depth and press effects, plus position and size for each key |
+| ✨ | **Deck FX** | Pure OLED, Neural Mesh, Aurora, Starfield, Circuit, Chroma, Embers, Sigil, Scanlines, Breath and Slime backdrops |
 | 🔤 | **Font Studio** | 14 bundled typefaces, plus import for any `.ttf` or `.otf` up to 12 MB |
 | 💻 | **Dev and Termux deck** | Esc, Tab, Ctrl and arrow keys, the symbols developers use, and `;key` snippet expansion |
-| ∑ | **Math and writing keys** | Unicode math panels filtered so a missing glyph never shows up as an empty box |
-| ᚱ | **Script keyboards** | An Enochian and R'lyehian script mode, switched from the spacebar |
-| 🚀 | **Arcade in the spacebar** | *Redline // Alien Overdrive*: wave formations, 18 bosses, upgrades and hangar progression |
-| 🔊 | **Synth key sounds** | Key clicks synthesised at 48 kHz with a click-free envelope, played with no added latency |
+| ᚱ | **Writing, math and script keys** | Unicode math panels with no empty-box glyphs, writing palettes, and Enochian and R'lyehian script modes |
 
 ## Privacy
 
@@ -64,7 +74,10 @@ You can check the privacy claim yourself in [`AndroidManifest.xml`](AndroidManif
 - android.permission.INTERNET       # not requested
 ```
 
-Learned words, clipboard history and settings stay on the device. **Incognito mode** stops learning across autocorrect, bigrams, clipboard and voice.
+- Learned words, clipboard history and settings stay on the device.
+- Super Memory doesn't learn from password, URL or email fields, or from anything that looks like an email, a link, a card or phone number, or a one-time code.
+- Super Memory is kept out of Android backups and device transfers. Export only writes to a file you pick.
+- **Incognito mode** stops all learning.
 
 ## Spec sheet
 
@@ -72,8 +85,9 @@ Learned words, clipboard history and settings stay on the device. **Incognito mo
 |---|---|
 | **Version** | 6.0.0 |
 | **Platform** | Android 8.0+ (API 26), targets API 34 |
-| **APK size** | About 2 MB |
-| **Source** | 23 Java classes, 28,479 lines, no Gradle and no third-party libraries |
+| **APK size** | 2.2 MB |
+| **Dictionary** | 75,000 words + a 1,221-entry phrase table |
+| **Source** | 27 Java classes, 32,390 lines, no Gradle and no third-party libraries |
 | **Licence** | MIT (code) · SIL OFL / DejaVu (bundled fonts) |
 
 ## Install
@@ -81,7 +95,7 @@ Learned words, clipboard history and settings stay on the device. **Incognito mo
 1. Download the APK from [Releases](https://github.com/apotheon369-lang/redline-keyboard/releases), or build it with the steps below.
 2. Open **Redline Keyboard**. The Quick Setup Wizard takes you to Android's keyboard settings.
 3. Turn on Redline, then choose it as your input method. The status badge changes to **● ACTIVE**.
-4. Pick a theme, shape your keys and import a font. Every change shows in the live preview.
+4. Pick a theme and a backdrop, shape and move your keys, and import a font. Every change shows in the live preview.
 
 ## Build
 
