@@ -1,0 +1,254 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Redline Keyboard — Free</title>
+<meta name="claude:search" content="A sales pitch page for Redline Keyboard, a free, offline Android keyboard. Visitors type on a live on-screen keyboard and recolour it through twelve built-in themes, then read the features, the privacy proof from the app manifest, a spec sheet and a ready-to-read 30-second pitch. Dark neon product landing page, like an app store hero.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Oxanium:wght@500;700;800&family=Inter:wght@400;500;600&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a confident product launch, loud colour, every claim traceable to the source.
+   IDEA: the page is the keyboard; pick a theme and the whole page re-skins like the app does.
+   PICTURE: a live, typeable Redline keyboard with the 12 real theme palettes on a rail.
+   COLOUR and TYPE: the app's own night palettes (obsidian ground, theme accent + glow); Oxanium (bundled in the app) + Inter.
+   LAYOUT: hero keyboard first, then the zero-cost proof, features, privacy, specs, pitch script, install. */
+:root{color-scheme:dark;--bg:#060002;--key:#16070B;--edge:#4A1B29;--acc:#C8102E;--on:#FFF2F5;--ink:#FFEBF0;--g1:#FF3855;--g2:#FF7A90;--mut:color-mix(in srgb,var(--ink) 68%,var(--bg))}
+:root[data-theme=light],:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px;scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,system-ui,sans-serif;overflow-x:clip;transition:background .5s}
+h1,h2,h3,.disp{font-family:Oxanium,Inter,sans-serif;line-height:1.05;text-wrap:balance;margin:0}
+h1{font-size:clamp(36px,6vw,64px);font-weight:800}
+h2{font-size:clamp(28px,4vw,44px);font-weight:800;margin-bottom:14px}
+h3{font-size:20px;font-weight:700;margin-bottom:6px}
+p{margin:0 0 12px;max-width:68ch}
+a{color:var(--g2)}
+.band{padding:clamp(32px,5vw,72px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+nav{position:sticky;top:0;z-index:5;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(10px);border-bottom:1px solid var(--edge)}
+nav .wrap{display:flex;gap:18px;align-items:center;padding:12px max(5vw,16px);flex-wrap:wrap}
+nav b{font-family:Oxanium;font-weight:800;font-size:20px;color:var(--g1);margin-right:auto}
+nav a{color:var(--ink);text-decoration:none;font-size:15px}
+nav a:hover{color:var(--g1)}
+.hero{background:radial-gradient(70% 60% at 50% 0%,color-mix(in srgb,var(--acc) 38%,transparent),transparent 70%),radial-gradient(50% 40% at 100% 100%,color-mix(in srgb,var(--g2) 22%,transparent),transparent 70%)}
+.hero .lead{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;text-align:center;justify-items:center;margin-bottom:28px}
+.hero .lead p{font-size:18px;color:var(--mut)}
+.price{display:inline-flex;align-items:baseline;gap:10px;font-family:Oxanium;font-weight:800;font-size:clamp(28px,4vw,40px);color:var(--g1);text-shadow:0 0 24px var(--g1)}
+.price small{font-size:16px;color:var(--ink);font-weight:500;text-shadow:none}
+.device{max-width:820px;margin:0 auto;background:linear-gradient(180deg,color-mix(in srgb,var(--key) 70%,#000),var(--bg));border:1px solid var(--edge);border-radius:28px;padding:16px;box-shadow:0 30px 80px -20px color-mix(in srgb,var(--acc) 55%,transparent),inset 0 1px 0 color-mix(in srgb,var(--on) 12%,transparent)}
+.field{display:flex;align-items:center;gap:10px;background:var(--key);border:1px solid var(--edge);border-radius:14px;padding:12px 14px;min-height:56px;font-size:17px;margin-bottom:10px}
+.field span{flex:1;overflow-wrap:anywhere}
+.field span::after{content:"";display:inline-block;width:2px;height:1.1em;background:var(--g1);vertical-align:-3px;margin-left:2px;animation:blink 1s steps(1) infinite}
+.sugg{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-bottom:1px solid var(--edge);margin-bottom:8px}
+.sugg button{background:none;border:0;color:var(--ink);font:600 16px Inter;padding:10px 4px;min-height:44px;cursor:pointer;border-radius:10px}
+.sugg button:nth-child(2){color:var(--g1)}
+.sugg button:hover{background:color-mix(in srgb,var(--edge) 50%,transparent)}
+.kb{display:grid;gap:7px}
+.row{display:flex;gap:6px;justify-content:center}
+.k{flex:1 1 0;max-width:68px;height:52px;border-radius:9px;clip-path:polygon(8px 0,100% 0,100% calc(100% - 8px),calc(100% - 8px) 100%,0 100%,0 8px);background:var(--key);border:0;box-shadow:inset 0 0 0 1px var(--edge),inset 0 -3px 0 color-mix(in srgb,#000 40%,var(--key));color:var(--ink);font:600 19px Oxanium,sans-serif;cursor:pointer;transition:transform .08s,background .15s;position:relative}
+.k:hover{background:color-mix(in srgb,var(--key) 75%,var(--edge))}
+.k.on,.k:active{transform:translateY(2px) scale(.96);background:var(--acc);color:var(--on);box-shadow:0 0 22px var(--g1)}
+.k.w{flex-grow:1.6;max-width:110px;font-size:14px}
+.k.sp{flex-grow:5;max-width:none;font-size:13px;color:var(--mut)}
+.k.go{background:var(--acc);color:var(--on);flex-grow:1.6;max-width:110px;font-size:14px}
+.k:focus-visible,button:focus-visible,a:focus-visible{outline:2px solid var(--g2);outline-offset:2px}
+.rail{display:flex;gap:10px;overflow-x:auto;scroll-snap-type:x mandatory;padding:18px 2px 6px;max-width:980px;margin:6px auto 0}
+.chip{flex:none;scroll-snap-align:start;display:grid;gap:6px;justify-items:center;background:none;border:0;color:var(--ink);font:500 13px Inter;cursor:pointer;width:88px;padding:4px}
+.chip i{width:56px;height:56px;border-radius:16px;display:block;border:2px solid transparent;transition:transform .2s}
+.chip[aria-pressed=true] i{border-color:var(--ink);transform:scale(1.08)}
+.chip[aria-pressed=true]{color:var(--g1)}
+.tname{text-align:center;color:var(--mut);font-size:15px;margin-top:8px;min-height:1.6em}
+.zero{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:2px;background:var(--edge);border:1px solid var(--edge);border-radius:20px;overflow:hidden}
+.zero div{background:var(--bg);padding:24px}
+.zero b{display:block;font:800 clamp(32px,5vw,46px) Oxanium;color:var(--g1)}
+.zero span{color:var(--mut)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:16px;margin-top:24px}
+.card{background:linear-gradient(160deg,color-mix(in srgb,var(--key) 92%,var(--c)),var(--key));border:1px solid var(--edge);border-radius:18px;padding:22px;position:relative;overflow:hidden}
+.card::before{content:"";position:absolute;inset:auto -30% -60% auto;width:200px;height:200px;border-radius:50%;background:var(--c);opacity:.18;filter:blur(40px)}
+.card .ic{width:42px;height:42px;border-radius:12px;background:var(--c);display:grid;place-items:center;margin-bottom:14px;color:#000}
+.card .ic svg{width:24px;height:24px}
+.card p{color:var(--mut);font-size:15px;margin:0}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(20px,4vw,48px);align-items:start}
+.perm{font-family:"Share Tech Mono",monospace;background:#000;border:1px solid var(--edge);border-radius:16px;padding:20px;font-size:15px;line-height:1.9}
+.perm .y{color:var(--g2)}.perm .n{color:var(--mut);text-decoration:line-through}
+.perm .ok{color:#7CFFB2}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th,td{text-align:left;padding:11px 10px;border-bottom:1px solid var(--edge);vertical-align:top}
+th{font-family:Oxanium;color:var(--g1);font-weight:700}
+td:first-child{color:var(--mut);white-space:nowrap}
+.pitch{background:linear-gradient(120deg,var(--acc),color-mix(in srgb,var(--g2) 70%,var(--acc)));color:var(--on);border-radius:24px;padding:clamp(24px,4vw,48px)}
+.pitch blockquote{margin:0 0 18px;font:600 clamp(19px,2.4vw,24px)/1.45 Oxanium;max-width:62ch}
+.pitch blockquote p{max-width:none}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:10px 20px;border-radius:12px;border:0;font:700 16px Oxanium;cursor:pointer;text-decoration:none}
+.btn.dark{background:#000;color:#fff}
+.btn.lit{background:var(--acc);color:var(--on);box-shadow:0 0 28px -4px var(--g1)}
+.btn.ghost{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 1px var(--edge)}
+.cta{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+ol.steps{counter-reset:s;list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:16px}
+ol.steps li{counter-increment:s;background:var(--key);border:1px solid var(--edge);border-radius:16px;padding:20px}
+ol.steps li::before{content:counter(s);display:grid;place-items:center;width:36px;height:36px;border-radius:50%;background:var(--acc);color:var(--on);font:800 18px Oxanium;margin-bottom:10px}
+pre{overflow-x:auto;background:#000;border:1px solid var(--edge);border-radius:12px;padding:14px;font:14px/1.6 "Share Tech Mono",monospace;color:var(--g2)}
+footer{border-top:1px solid var(--edge);color:var(--mut);font-size:14px}
+.note{font-size:13px;color:var(--mut)}
+@keyframes blink{50%{opacity:0}}
+@media(max-width:760px){.split{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.k{height:44px;font-size:16px}.row{gap:4px}.kb{gap:5px}.device{padding:10px;border-radius:20px}nav a.x{display:none}td:first-child{white-space:normal}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+<nav><div class="wrap"><b>REDLINE</b><a href="#features">Features</a><a class="x" href="#privacy">Privacy</a><a class="x" href="#specs">Specs</a><a href="#pitch">Pitch</a><a href="#install">Install</a></div></nav>
+
+<header class="band hero"><div class="wrap">
+  <div class="lead">
+    <h1>The keyboard that costs nothing and takes nothing.</h1>
+    <p>Redline is a full Android keyboard with offline autocorrect, swipe typing, voice, a private clipboard, 12 themes, a key designer and a shooter game in the spacebar. It is free and open source, it shows no ads, and the app does not ask for internet access.</p>
+    <div class="price">$0 <small>forever · MIT licence · no account</small></div>
+  </div>
+  <div class="device" aria-label="Live Redline keyboard demo">
+    <div class="field"><span id="out">Try me. Tap the keys, then change the theme</span></div>
+    <div class="sugg" id="sugg"><button>redline</button><button>ready</button><button>really</button></div>
+    <div class="kb" id="kb"></div>
+  </div>
+  <div class="rail" id="rail" role="group" aria-label="Keyboard themes"></div>
+  <div class="tname" id="tname"></div>
+</div></header>
+
+<section class="band"><div class="wrap">
+  <h2>What Redline costs you</h2>
+  <div class="zero">
+    <div><b>$0</b><span>Price, now and later. No paid tier, no in-app purchases.</span></div>
+    <div><b>0</b><span>Ads, trackers or analytics SDKs bundled in the app.</span></div>
+    <div><b>0</b><span>Network permissions. The manifest does not ask for internet access.</span></div>
+    <div><b>0</b><span>Accounts or sign-ins. Install it, enable it, type.</span></div>
+  </div>
+</div></section>
+
+<section class="band" id="features"><div class="wrap">
+  <h2>What you get for free</h2>
+  <p style="color:var(--mut)">These features are all in the source code: 23 Java classes and 28,479 lines.</p>
+  <div class="grid" id="feat"></div>
+</div></section>
+
+<section class="band" id="privacy"><div class="wrap split">
+  <div>
+    <h2>Private because it can't send anything</h2>
+    <p>Most keyboards say they respect your privacy. With Redline you can check it yourself. Open <code>AndroidManifest.xml</code> and you'll find two permissions: vibration for key feedback and the microphone for voice typing, which only turns on when you tap the mic.</p>
+    <p>Learned words, clipboard history and settings stay on the device. Incognito mode stops learning across autocorrect, bigrams, clipboard and voice. Clipboard items that look sensitive, such as one-time codes, card numbers, tokens and passwords, expire after 90 seconds.</p>
+  </div>
+  <div class="perm" aria-label="Permissions in the manifest">
+    <div class="ok">// AndroidManifest.xml, v6.0.0</div>
+    <div class="y">✓ android.permission.VIBRATE</div>
+    <div class="y">✓ android.permission.RECORD_AUDIO</div>
+    <div class="n">✗ android.permission.INTERNET</div>
+    <div class="n">✗ ACCESS_NETWORK_STATE</div>
+    <div class="n">✗ READ_CONTACTS</div>
+    <div class="n">✗ ACCESS_FINE_LOCATION</div>
+    <div class="ok">// two permissions requested, none of them network</div>
+  </div>
+</div></section>
+
+<section class="band" id="specs"><div class="wrap">
+  <h2>Spec sheet</h2>
+  <div class="scroll"><table class="stack">
+    <thead><tr><th>Item</th><th>Detail</th></tr></thead>
+    <tbody id="spec"></tbody>
+  </table></div>
+</div></section>
+
+<section class="band" id="pitch"><div class="wrap">
+  <div class="pitch">
+    <h2>The 30-second pitch</h2>
+    <blockquote id="pitchtext">
+      <p>Your keyboard sees every password, message and search you type. Most of them want an account, an internet connection or a subscription.</p>
+      <p>Redline wants none of those. It's a complete Android keyboard with offline autocorrect from an 18,000-word dictionary, real swipe typing, voice dictation, a clipboard that wipes secrets after 90 seconds, twelve hand-tuned themes and a studio for designing your own keys. There's even an arcade shooter with 18 bosses hidden in the spacebar.</p>
+      <p>It costs nothing, it shows no ads and it never goes online. It's the best keyboard you'll ever pay zero for.</p>
+    </blockquote>
+    <div class="cta" style="justify-content:flex-start"><button class="btn dark" id="copy">Copy pitch</button><span id="copied" class="note" style="color:var(--on);align-self:center" aria-live="polite"></span></div>
+  </div>
+</div></section>
+
+<section class="band" id="install"><div class="wrap">
+  <h2>Up and running in a minute</h2>
+  <ol class="steps">
+    <li><h3>Get the APK</h3><p>Download it from GitHub Releases, or build it yourself with <code>./build.sh</code>. You don't need Gradle.</p></li>
+    <li><h3>Enable Redline</h3><p>Open the app and the Quick Setup Wizard takes you to Android's keyboard settings.</p></li>
+    <li><h3>Switch to it</h3><p>Choose Redline Keyboard as your input method. The status badge changes to ACTIVE.</p></li>
+    <li><h3>Make it yours</h3><p>Pick a theme, shape your keys in Key Studio, import a font. Every change shows in the live preview as you make it.</p></li>
+  </ol>
+  <div class="cta" style="margin-top:28px">
+    <a class="btn lit" href="https://github.com/apotheon369-lang/redline-keyboard">View on GitHub</a>
+    <a class="btn ghost" href="https://github.com/apotheon369-lang/redline-keyboard/releases">Releases</a>
+  </div>
+</div></section>
+
+<footer class="band"><div class="wrap">Redline Keyboard v6.0.0 · MIT licence · Bundled fonts under SIL OFL and the DejaVu licence · Built by apotheon369-lang</div></footer>
+
+<script>
+{
+const T=[
+ ["REDLINE NEON","Obsidian base · Sith crimson · Soft-pink labels","#060002","#16070B","#4A1B29","#C8102E","#FFF2F5","#FFEBF0","#FF3855","#FF7A90"],
+ ["SITH PLASMA","Pure AMOLED black · Saber scarlet · Molten gold","#000000","#0D0707","#4D2118","#D61C22","#FFF8F0","#FFF2E2","#FF3E2E","#FFB830"],
+ ["CYBER PULSE","Deep void · Hot neon magenta · Electric cyan","#03040A","#0F1020","#33345E","#C40C68","#FFFFFF","#F4F6FF","#FF429E","#00F5FF"],
+ ["AMBER CRT","Pitch black · Phosphor amber · Overdrive red","#040402","#13100A","#45361B","#FFA800","#080500","#FFF3D6","#FFB41F","#FF6652"],
+ ["MATRIX NEON","Pure void · Laser emerald · Hyper cyan","#020504","#0B1410","#204736","#00E676","#02140A","#E8FFF2","#00FF88","#00E5FF"],
+ ["STEALTH OPS","Pitch black · Tactical steel · Surgical crimson","#000000","#0E0E13","#323246","#C61C34","#FFFFFF","#EFEFF6","#FF4258","#FFB41F"],
+ ["APEX TITANIUM","Machined gunmetal · Ice silver · Cobalt laser","#090B10","#171C26","#38455C","#2563EB","#FFFFFF","#F2F6FF","#52A8FF","#7CE8FF"],
+ ["SOLAR ECLIPSE","Corona void · Molten gold · Ultraviolet rim","#05030A","#140E21","#423061","#FF9500","#0D0600","#FFF6E6","#FFB830","#BC80FF"],
+ ["ARCTIC DAYLIGHT","Porcelain daylight · Deep ink · WCAG AAA","#E2E8F0","#FFFFFF","#B0C0D4","#0A54C2","#FFFFFF","#0B1320","#0A54C2","#C4143C"],
+ ["SAKURA CARBON","Charcoal weave · Blossom rose · Pearl ink","#0A080B","#1B151D","#4A354E","#D4326E","#FFFFFF","#FFF2F6","#FF7EB6","#FFC1DC"],
+ ["GHOST MONO","Pure AMOLED black · Stark white · Surgical silver","#000000","#111111","#3D3D3D","#ECECEC","#080808","#FFFFFF","#FFFFFF","#CCCCCC"],
+ ["MATERIAL YOU","Follows your Android 12+ wallpaper","#0E0C13","#1E1A29","#453B5E","#D0BCFF","#1D1138","#F4EEFF","#D0BCFF","#EFB8C8"]];
+const V=["--bg","--key","--edge","--acc","--on","--ink","--g1","--g2"];
+const ic={
+ bolt:'<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',swipe:'<path d="M3 17c4-8 7 2 10-6s5-2 8-6"/>',mic:'<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/>',
+ lock:'<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',palette:'<circle cx="12" cy="12" r="9"/><circle cx="8" cy="10" r="1.5"/><circle cx="12" cy="7" r="1.5"/><circle cx="16" cy="10" r="1.5"/>',
+ key:'<rect x="3" y="6" width="18" height="12" rx="2"/><path d="M7 10h.01M11 10h.01M15 10h.01M8 14h8"/>',font:'<path d="M4 20 10 4h4l6 16M7 13h10"/>',term:'<path d="m4 7 5 5-5 5M12 18h8"/>',
+ sigma:'<path d="M18 4H6l6 8-6 8h12"/>',rune:'<path d="M12 2v20M5 7l14 10M19 7 5 17"/>',ship:'<path d="M12 2 4 20l8-4 8 4z"/>',sound:'<path d="M3 10v4h4l5 4V6L7 10zM16 8a5 5 0 0 1 0 8M19 5a9 9 0 0 1 0 14"/>'};
+const F=[
+ ["bolt","Offline autocorrect","An 18,167-word frequency-ranked dictionary with typo correction that takes under 0.3 ms, next-word prediction and a fix for missed spaces. No cloud.","#FF3855"],
+ ["swipe","Glide typing","A SHARK2 and dynamic-programming swipe decoder with corner detection, drawn as a neon trail at 120 Hz.","#00F5FF"],
+ ["mic","Voice dictation","Tap the mic and talk. It uses Android's built-in speech recogniser, with a session watchdog and a speech gate.","#FFB830"],
+ ["lock","Clipboard vault","Clipboard history stays on the phone, with pinning and search. Codes, card numbers and tokens expire in 90 seconds.","#00FF88"],
+ ["palette","12 themes and Material You","AMOLED blacks, a daylight theme that meets WCAG AAA, and a Material You theme that follows your wallpaper.","#BC80FF"],
+ ["key","Key Studio","Design the keycaps: shape, texture, shadow, depth, gap, border and press effects, with a live WYSIWYG preview.","#FF7EB6"],
+ ["font","Font Studio","14 bundled typefaces, from terminal mono to blackletter. You can also import any .ttf or .otf up to 12 MB.","#52A8FF"],
+ ["term","Dev and Termux deck","A terminal bar with Esc, Tab, Ctrl, arrows and the symbols developers use. ;key snippets expand as you type.","#7CE8FF"],
+ ["sigma","Writing and math keys","Math panels filtered so a missing glyph never shows up as an empty box, plus writing palettes for symbols the stock keyboard hides.","#FFA800"],
+ ["rune","Script keyboards","An Enochian and R'lyehian script mode with bundled fonts, switched from the spacebar.","#D4326E"],
+ ["ship","Arcade in the spacebar","Redline // Alien Overdrive: a fixed shooter with wave formations, 18 bosses, upgrades and hangar progression.","#FF429E"],
+ ["sound","Synth key sounds","Key clicks synthesised at 48 kHz with a click-free envelope, played with no added latency.","#00E676"]];
+const S=[["Version","6.0.0"],["Platform","Android 8.0+ (API 26), targets Android 14 (API 34)"],["Size","About 2 MB APK"],["Permissions","VIBRATE, RECORD_AUDIO. No internet."],["Dictionary","18,167 curated words, frequency-ranked, offline"],["Themes","12 built in, including Material You on Android 12+"],["Fonts","14 bundled + custom .ttf/.otf import"],["Source","23 Java classes, 28,479 lines, no Gradle and no third-party libraries"],["Licence","MIT (code); SIL OFL / DejaVu (fonts)"],["Price","$0"]];
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"})[c]);
+document.getElementById("feat").innerHTML=F.map(f=>`<div class="card" style="--c:${f[3]}"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ic[f[0]]}</svg></div><h3>${esc(f[1])}</h3><p>${esc(f[2])}</p></div>`).join("");
+document.getElementById("spec").innerHTML=S.map(r=>`<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td></tr>`).join("");
+const rows=[["q","w","e","r","t","y","u","i","o","p"],["a","s","d","f","g","h","j","k","l"],["⇧","z","x","c","v","b","n","m","⌫"],["?123",",","SPACE",".","↵"]];
+const cls=k=>k==="SPACE"?"k sp":k==="↵"?"k go":(k.length>1||"⇧⌫".includes(k))?"k w":"k";
+const kb=document.getElementById("kb");
+kb.innerHTML=rows.map(r=>`<div class="row">${r.map(k=>`<button class="${cls(k)}" data-k="${esc(k)}" aria-label="${k==="⌫"?"Backspace":k==="⇧"?"Shift":k==="↵"?"Enter":k==="SPACE"?"Space":esc(k)}">${k==="SPACE"?"REDLINE":esc(k)}</button>`).join("")}</div>`).join("");
+const out=document.getElementById("out"),sg=document.getElementById("sugg");
+const W=["redline","ready","really","free","fast","private","keyboard","theme","typing","swipe","voice","offline","neon","the","this","that","best","zero","yes","you","your","love","nothing","awesome"];
+let txt="",shift=false,fresh=true;
+const upd=()=>{out.textContent=txt;const w=(txt.split(" ").pop()||"").toLowerCase();const m=w?W.filter(x=>x.startsWith(w)).slice(0,3):["the","best","keyboard"];while(m.length<3)m.push(["free","fast","private"][m.length]);sg.innerHTML=m.map(x=>`<button>${esc(x)}</button>`).join("")};
+const press=k=>{if(fresh){txt="";fresh=false}
+ if(k==="⌫")txt=txt.slice(0,-1);else if(k==="⇧")shift=!shift;else if(k==="SPACE")txt+=" ";else if(k==="↵")txt+=" ✓ ";else if(k==="?123")txt+="123";
+ else{txt+=shift?k.toUpperCase():k;shift=false}upd()};
+kb.addEventListener("click",e=>{const b=e.target.closest(".k");if(b)press(b.dataset.k)});
+sg.addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;if(fresh){txt="";fresh=false}const p=txt.split(" ");p[p.length-1]=b.textContent;txt=p.join(" ")+" ";upd()});
+document.addEventListener("keydown",e=>{if(e.metaKey||e.ctrlKey||e.altKey||/INPUT|TEXTAREA/.test(e.target.tagName))return;let k=e.key.length===1?e.key.toLowerCase():e.key;
+ const map={Backspace:"⌫"," ":"SPACE",Enter:"↵"};k=map[k]||k;const b=kb.querySelector(`[data-k="${CSS.escape(k)}"]`);if(!b)return;
+ if(e.key===" ")e.preventDefault();b.classList.add("on");setTimeout(()=>b.classList.remove("on"),120);press(k)});
+const rail=document.getElementById("rail"),tn=document.getElementById("tname");
+rail.innerHTML=T.map((t,i)=>`<button class="chip" data-i="${i}" aria-pressed="false"><i style="background:linear-gradient(135deg,${t[3]} 0 35%,${t[5]} 35% 70%,${t[9]} 70%);box-shadow:0 0 18px -4px ${t[8]}"></i>${esc(t[0].toLowerCase().replace(/\b\w/g,c=>c.toUpperCase()))}</button>`).join("");
+const apply=i=>{const t=T[i];V.forEach((v,j)=>document.documentElement.style.setProperty(v,t[j+2]));
+ rail.querySelectorAll(".chip").forEach(c=>c.setAttribute("aria-pressed",c.dataset.i==i));tn.textContent=t[0]+" — "+t[1];try{localStorage.setItem("rl-theme",i)}catch(_){}};
+rail.addEventListener("click",e=>{const c=e.target.closest(".chip");if(c)apply(+c.dataset.i)});
+let start=0;try{const s=+localStorage.getItem("rl-theme");if(s>=0&&s<T.length)start=s}catch(_){}
+apply(start);
+document.getElementById("copy").addEventListener("click",async()=>{const t=[...document.querySelectorAll("#pitchtext p")].map(p=>p.textContent).join("\n\n");const n=document.getElementById("copied");
+ try{await navigator.clipboard.writeText(t);n.textContent="Copied."}catch(_){n.textContent="Copy blocked here. Select the text instead."}});
+}
+</script>
+</body>
+</html>
