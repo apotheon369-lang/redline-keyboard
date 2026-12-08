@@ -203,7 +203,7 @@ public final class VoiceCaptureActivity extends Activity {
     }
 
     private void buildOverlay() {
-        RedlineTheme t = RedlineTheme.resolve(this, prefs.getTheme().id);
+        RedlineTheme t = prefs.getResolvedTheme(this); // A1: unified theme
         activeTheme = t;
         Typeface tf = RedlineFonts.load(this, prefs.getFontId(), true);
 

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 8-11 backup rules. allowBackup="false" already disables backup;
+     these exclusions spell it out so no keyboard data is ever included. -->
+<full-backup-content>
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="file" path="redline_memory.bin" />
+    <exclude domain="database" path="." />
+</full-backup-content>

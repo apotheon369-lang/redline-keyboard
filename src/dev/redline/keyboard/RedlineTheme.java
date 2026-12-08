@@ -33,35 +33,66 @@ public final class RedlineTheme {
     public final int chipBg;          // Suggestion / clipboard pill background
     public final int chipText;        // Suggestion / clipboard pill text
 
+    // ── A1: theme unity — derived top-bar tokens (computed once per theme instance) ──
+    /** Top-bar secondary accent: a lifted tone of {@link #accentPrimary}, so the bar never drifts off-hue. */
+    public final int barAccent;
+    /** Top-bar label colour, guaranteed ≥ 4.5:1 against {@link #chipBg} and {@link #toolbarBg}. */
+    public final int barText;
+    /** True when the "transparent glass" top-bar style is active (view draws a frosted sheen). */
+    public final boolean barGlass;
+
     private RedlineTheme(
             String id, String name, String subtitle, boolean isLight,
             int deckBg, int toolbarBg, int keyBg, int keyPressedBg, int keyBorder, int keyEdgeBg,
             int specialKeyBg, int actionKeyBg, int actionKeyText,
             int primaryText, int hintText, int accentPrimary, int accentSecondary,
             int neonCore, int popupBg, int dividerColor, int chipBg, int chipText) {
+        this(id, name, subtitle, isLight, new int[]{
+                deckBg, toolbarBg, keyBg, keyPressedBg, keyBorder, keyEdgeBg,
+                specialKeyBg, actionKeyBg, actionKeyText,
+                primaryText, hintText, accentPrimary, accentSecondary,
+                neonCore, popupBg, dividerColor, chipBg, chipText}, false);
+    }
+
+    private RedlineTheme(String id, String name, String subtitle, boolean isLight, int[] t, boolean glass) {
         this.id = id;
         this.name = name;
         this.subtitle = subtitle;
         this.isLight = isLight;
-        this.deckBg = deckBg;
-        this.toolbarBg = toolbarBg;
-        this.keyBg = keyBg;
-        this.keyPressedBg = keyPressedBg;
-        this.keyBorder = keyBorder;
-        this.keyEdgeBg = keyEdgeBg;
-        this.specialKeyBg = specialKeyBg;
-        this.actionKeyBg = actionKeyBg;
-        this.actionKeyText = actionKeyText;
-        this.primaryText = primaryText;
-        this.hintText = hintText;
-        this.accentPrimary = accentPrimary;
-        this.accentSecondary = accentSecondary;
-        this.neonCore = neonCore;
-        this.popupBg = popupBg;
-        this.dividerColor = dividerColor;
-        this.chipBg = chipBg;
-        this.chipText = chipText;
+        this.deckBg = t[T_DECK];
+        this.toolbarBg = t[T_TOOLBAR];
+        this.keyBg = t[T_KEY];
+        this.keyPressedBg = t[T_PRESSED];
+        this.keyBorder = t[T_BORDER];
+        this.keyEdgeBg = t[T_EDGE];
+        this.specialKeyBg = t[T_SPECIAL];
+        this.actionKeyBg = t[T_ACTION];
+        this.actionKeyText = t[T_ACTION_TEXT];
+        this.primaryText = t[T_PRIMARY];
+        this.hintText = t[T_HINT];
+        this.accentPrimary = t[T_ACCENT];
+        this.accentSecondary = t[T_ACCENT2];
+        this.neonCore = t[T_CORE];
+        this.popupBg = t[T_POPUP];
+        this.dividerColor = t[T_DIVIDER];
+        this.chipBg = t[T_CHIP];
+        this.chipText = t[T_CHIP_TEXT];
+        this.barGlass = glass;
+        int lifted = blend(accentPrimary, neonCore, isLight ? 0.0f : 0.30f);
+        this.barAccent = ensureContrast(ensureContrast(lifted, chipBg, 4.5), toolbarBg, 4.5);
+        this.barText = ensureContrast(ensureContrast(chipText, chipBg, 4.5), toolbarBg, 4.5);
     }
+
+    private static final int T_DECK = 0, T_TOOLBAR = 1, T_KEY = 2, T_PRESSED = 3, T_BORDER = 4, T_EDGE = 5,
+            T_SPECIAL = 6, T_ACTION = 7, T_ACTION_TEXT = 8, T_PRIMARY = 9, T_HINT = 10, T_ACCENT = 11,
+            T_ACCENT2 = 12, T_CORE = 13, T_POPUP = 14, T_DIVIDER = 15, T_CHIP = 16, T_CHIP_TEXT = 17;
+
+    private int[] tokens() {
+        return new int[]{deckBg, toolbarBg, keyBg, keyPressedBg, keyBorder, keyEdgeBg,
+                specialKeyBg, actionKeyBg, actionKeyText, primaryText, hintText, accentPrimary,
+                accentSecondary, neonCore, popupBg, dividerColor, chipBg, chipText};
+    }
+    // ── end A1 ──
 
     public static final RedlineTheme REDLINE_CRIMSON = new RedlineTheme(
             "redline_crimson", "REDLINE NEON", "Obsidian base · Sith crimson · Soft-pink labels", false,
@@ -159,8 +190,239 @@ public final class RedlineTheme {
             0xFFF5ECFF, 0xFF262036, 0xFF38304C, 0xFF1A1624, 0xFFF0E9FF
     );
 
+    public static final RedlineTheme OMEGA_SOVEREIGN = new RedlineTheme(
+            "omega_sovereign", "OMEGA SOVEREIGN", "Abyssal OLED · Sovereign crimson · Quantum cyan", false,
+            0xFF030004, 0xFF08010A, 0xFF120610, 0xFF340B1B, 0xFF4F1830, 0xFF070106,
+            0xFF1D0A18, 0xFFD91438, 0xFFFFF5F8,
+            0xFFFFEFF4, 0xFF66F2FF, 0xFFFF244C, 0xFF00F0FF,
+            0xFFFFDDE6, 0xFF170713, 0xFF381226, 0xFF150812, 0xFFFFEDF3
+    );
+
+    public static final RedlineTheme AXIOM_VOID = new RedlineTheme(
+            "axiom_void", "AXIOM VOID", "Calculus obsidian · Ultraviolet · Surgical crimson", false,
+            0xFF020306, 0xFF070812, 0xFF101120, 0xFF251A42, 0xFF3E3468, 0xFF05060D,
+            0xFF181930, 0xFF6E35E8, 0xFFFFFFFF,
+            0xFFF3EEFF, 0xFFFF7A98, 0xFFB388FF, 0xFFFF365F,
+            0xFFEBE0FF, 0xFF16162B, 0xFF2F2852, 0xFF131325, 0xFFF0EAFF
+    );
+
+    public static final RedlineTheme AETHERIUM_GOLD = new RedlineTheme(
+            "aetherium_gold", "AETHERIUM GOLD", "Carbon void · Machined bullion · Ice plasma", false,
+            0xFF040406, 0xFF0A090D, 0xFF141319, 0xFF2E2410, 0xFF4D3F22, 0xFF07070A,
+            0xFF1D1B22, 0xFFE5AD2E, 0xFF090702,
+            0xFFFFF8E8, 0xFF7BE8FF, 0xFFF5C451, 0xFF56E3FF,
+            0xFFFFF2CC, 0xFF1B1812, 0xFF3D321B, 0xFF16141A, 0xFFFFF4DC
+    );
+
+    // ── A1: occult / neon presets (contrast primary/hint/chip/action ≥ 4.5:1 vs their bg, verified) ──
+    public static final RedlineTheme BLOODMOON = new RedlineTheme(
+            "bloodmoon", "BLOODMOON", "Eclipse black · Arterial red · Blood-orange halo", false,
+            0xFF080102, 0xFF100305, 0xFF1C0508, 0xFF4A0A12, 0xFF5A1620, 0xFF0A0103,
+            0xFF2A080D, 0xFFB3121F, 0xFFFFF0F0,
+            0xFFFFE3E0, 0xFFE88A7A, 0xFFFF2E2E, 0xFFFF7A3D,
+            0xFFFFD2C2, 0xFF22070B, 0xFF3E0E15, 0xFF1A0508, 0xFFFFE3E0
+    );
+
+    public static final RedlineTheme OBSIDIAN_EMBER = new RedlineTheme(
+            "obsidian_ember", "OBSIDIAN EMBER", "Volcanic glass · Forge ember · Crimson spark", false,
+            0xFF050303, 0xFF0B0706, 0xFF151010, 0xFF3A1A0C, 0xFF4A2A1C, 0xFF080505,
+            0xFF211813, 0xFFE0561A, 0xFF120500,
+            0xFFFFEFE2, 0xFFF0A070, 0xFFFF6A1F, 0xFFFF2A44,
+            0xFFFFD9B8, 0xFF1E1410, 0xFF3A2418, 0xFF18110E, 0xFFFFEFE2
+    );
+
+    public static final RedlineTheme VIOLET_HEX = new RedlineTheme(
+            "violet_hex", "VIOLET HEX", "Witch-light violet · Hexed magenta · Void ink", false,
+            0xFF06030C, 0xFF0C0717, 0xFF150D24, 0xFF33205A, 0xFF45306E, 0xFF08050F,
+            0xFF201538, 0xFF7C3AED, 0xFFFFFFFF,
+            0xFFF3EBFF, 0xFFC9A8FF, 0xFFB388FF, 0xFFFF2A8C,
+            0xFFEDE0FF, 0xFF1C1230, 0xFF2E2048, 0xFF140C22, 0xFFF3EBFF
+    );
+
+    public static final RedlineTheme TOXIC_SIGIL = new RedlineTheme(
+            "toxic_sigil", "TOXIC SIGIL", "Swamp black · Radioactive sigil · Acid lime", false,
+            0xFF020602, 0xFF050C05, 0xFF0C160C, 0xFF1D3A12, 0xFF2C4A22, 0xFF040804,
+            0xFF132213, 0xFF7CFF2B, 0xFF061200,
+            0xFFEFFFE6, 0xFFA6F07A, 0xFF9CFF3A, 0xFFD4FF3A,
+            0xFFEAFFD0, 0xFF102010, 0xFF1E3418, 0xFF0B150B, 0xFFEFFFE6
+    );
+
+    public static final RedlineTheme GOLD_RELIC = new RedlineTheme(
+            "gold_relic", "GOLD RELIC", "Reliquary black · Gilded sigils · Martyr red", false,
+            0xFF060402, 0xFF0D0904, 0xFF17110A, 0xFF3A2A0C, 0xFF5A4218, 0xFF090603,
+            0xFF231A0E, 0xFFD4A017, 0xFF120C00,
+            0xFFFFF6DC, 0xFFE6C36A, 0xFFFFC93A, 0xFFFF3A3A,
+            0xFFFFF0B8, 0xFF1E160C, 0xFF3E2E14, 0xFF15100A, 0xFFFFF6DC
+    );
+
+    public static final RedlineTheme ABYSS_TEAL = new RedlineTheme(
+            "abyss_teal", "ABYSS TEAL", "Trench black · Bioluminescent teal · Deep-sea rose", false,
+            0xFF010607, 0xFF030C0E, 0xFF081517, 0xFF0C3A3E, 0xFF1A4448, 0xFF020809,
+            0xFF0F2124, 0xFF14B8A6, 0xFF001412,
+            0xFFE6FFFC, 0xFF7FE6DA, 0xFF2EF2D8, 0xFFFF2A6A,
+            0xFFD0FFF8, 0xFF0C1E20, 0xFF183236, 0xFF071315, 0xFFE6FFFC
+    );
+
+    public static final RedlineTheme ROSE_GRIMOIRE = new RedlineTheme(
+            "rose_grimoire", "ROSE GRIMOIRE", "Vellum night · Thorned rose · Pale petal ink", false,
+            0xFF080306, 0xFF10060C, 0xFF1C0B15, 0xFF4A1838, 0xFF5A2A48, 0xFF0A0408,
+            0xFF2A1222, 0xFFC2185B, 0xFFFFFFFF,
+            0xFFFFEAF3, 0xFFF4A6C8, 0xFFFF5C9A, 0xFFFFB3CF,
+            0xFFFFE0EC, 0xFF24101C, 0xFF3E1A30, 0xFF1A0A14, 0xFFFFEAF3
+    );
+
+    public static final RedlineTheme PURE_OLED = new RedlineTheme(
+            "pure_oled", "PURE OLED", "True #000 · Red-on-black labels · Zero glow waste", false,
+            0xFF000000, 0xFF000000, 0xFF000000, 0xFF2A0008, 0xFF3A0A12, 0xFF000000,
+            0xFF0A0003, 0xFFFF1E3C, 0xFF000000,
+            0xFFFF2A44, 0xFFFF6B80, 0xFFFF1E3C, 0xFFFF8FA3,
+            0xFFFFE8EC, 0xFF0A0003, 0xFF2A0008, 0xFF000000, 0xFFFF2A44
+    );
+
+    // ── A1: custom accent (hue + background tint chosen in Settings) ──
+    public static final String CUSTOM_ID = "custom_accent";
+    public static final int CUSTOM_DEFAULT_HUE = 352;
+    public static final int CUSTOM_DEFAULT_TINT = 35;
+    /** Placeholder listed in {@link #ALL}; the live one is built by {@link #custom(int, int)}. */
+    public static final RedlineTheme CUSTOM_ACCENT = custom(CUSTOM_DEFAULT_HUE, CUSTOM_DEFAULT_TINT);
+
+    /**
+     * Builds a full dark palette from one accent hue (0..359) and a background tint (0..100 — how much
+     * of the hue bleeds into the black chassis). Every text token is contrast-enforced (≥ 4.5:1).
+     */
+    public static RedlineTheme custom(int hueDeg, int tintPct) {
+        float h = ((hueDeg % 360) + 360) % 360;
+        float t = Math.max(0, Math.min(100, tintPct)) / 100f;
+        float bs = 0.30f + 0.55f * t;                      // background saturation
+        int deck = hsv(h, bs, 0.016f + 0.020f * t);
+        int toolbar = hsv(h, bs, 0.034f + 0.026f * t);
+        int key = hsv(h, bs, 0.072f + 0.040f * t);
+        int special = hsv(h, bs, 0.115f + 0.050f * t);
+        int edge = hsv(h, bs, 0.024f);
+        int accent = hsv(h, 0.86f, 1.0f);
+        int accent2 = hsv(h + 24f, 0.45f, 1.0f);
+        int core = hsv(h, 0.12f, 1.0f);
+        int pressed = blend(key, accent, 0.28f);
+        int border = hsv(h, 0.55f, 0.30f);
+        int popup = hsv(h, bs, 0.10f + 0.04f * t);
+        int divider = hsv(h, 0.50f, 0.20f);
+        int chip = hsv(h, bs, 0.065f + 0.035f * t);
+        int action = hsv(h, 0.88f, 0.82f);
+        int actionTxt = contrastRatio(0xFFFFFFFF, action) >= contrastRatio(0xFF000000, action)
+                ? 0xFFFFFFFF : hsv(h, 0.9f, 0.08f);
+        actionTxt = ensureContrast(actionTxt, action, 4.5);
+        int primary = ensureContrast(ensureContrast(hsv(h, 0.07f, 1.0f), key, 7.0), special, 4.5);
+        int hint = ensureContrast(hsv(h, 0.35f, 0.95f), key, 4.5);
+        int safeAccent = ensureContrast(accent, special, 4.5);
+        int safeAccent2 = ensureContrast(accent2, special, 4.5);
+        int chipTxt = ensureContrast(primary, chip, 7.0);
+        return new RedlineTheme(CUSTOM_ID, "CUSTOM ACCENT", "Your hue · Tuned in Settings › Custom accent", false,
+                new int[]{deck, toolbar, key, pressed, border, edge, special, action, actionTxt,
+                        primary, hint, safeAccent, safeAccent2, core, popup, divider, chip, chipTxt}, false);
+    }
+
+    // ── A1: top-bar style ──
+    public static final int TOP_BAR_THEME = 0, TOP_BAR_MATCH = 1, TOP_BAR_DARKER = 2, TOP_BAR_GLASS = 3,
+            TOP_BAR_ACCENT = 4;
+    public static final String[] TOP_BAR_STYLES = {
+            "Theme tuned", "Match keys", "Darker", "Transparent glass", "Accent-tinted"};
+
+    /**
+     * Folds Key Studio colour overrides (0 = use theme) into the theme so the top bar, chips, popups and
+     * panel headers share the keys' palette, then applies the chosen top-bar style.
+     */
+    public static RedlineTheme unify(RedlineTheme base, int skinFill, int skinSpecial, int skinLabel,
+                                     int skinAccent, int topBarStyle) {
+        if (base == null) base = REDLINE_CRIMSON;
+        boolean skinned = skinFill != 0 || skinSpecial != 0 || skinLabel != 0 || skinAccent != 0;
+        if (!skinned && topBarStyle == TOP_BAR_THEME) return base;
+        int[] t = base.tokens();
+        boolean light = base.isLight;
+        if (skinFill != 0) {
+            int f = 0xFF000000 | skinFill;
+            t[T_KEY] = f;
+            t[T_DECK] = blend(t[T_DECK], f, 0.22f);
+            t[T_TOOLBAR] = blend(t[T_TOOLBAR], f, 0.40f);
+            t[T_CHIP] = blend(t[T_CHIP], f, 0.75f);
+            t[T_POPUP] = blend(f, light ? 0xFFFFFFFF : 0xFF000000, 0.10f);
+            t[T_EDGE] = blend(f, 0xFF000000, 0.55f);
+        }
+        if (skinSpecial != 0) t[T_SPECIAL] = 0xFF000000 | skinSpecial;
+        if (skinAccent != 0) {
+            int a = 0xFF000000 | skinAccent;
+            t[T_ACCENT] = a;
+            t[T_ACCENT2] = blend(a, light ? 0xFF000000 : 0xFFFFFFFF, 0.38f);
+            t[T_CORE] = blend(a, light ? 0xFF000000 : 0xFFFFFFFF, 0.72f);
+            t[T_PRESSED] = blend(t[T_KEY], a, 0.28f);
+            t[T_BORDER] = blend(t[T_BORDER], a, 0.35f);
+            t[T_DIVIDER] = blend(t[T_DECK], a, 0.30f);
+        }
+        if (skinLabel != 0) {
+            t[T_PRIMARY] = 0xFF000000 | skinLabel;
+            t[T_CHIP_TEXT] = t[T_PRIMARY];
+        }
+        boolean glass = false;
+        int ink = light ? 0xFF000000 : 0xFFFFFFFF;
+        switch (topBarStyle) {
+            case TOP_BAR_MATCH:
+                t[T_TOOLBAR] = blend(t[T_DECK], t[T_KEY], 0.70f);
+                t[T_CHIP] = t[T_SPECIAL];
+                t[T_DIVIDER] = t[T_BORDER];
+                break;
+            case TOP_BAR_DARKER:
+                t[T_TOOLBAR] = light ? blend(t[T_DECK], 0xFF000000, 0.10f) : blend(t[T_DECK], 0xFF000000, 0.65f);
+                t[T_CHIP] = light ? blend(t[T_KEY], 0xFF000000, 0.06f) : blend(t[T_KEY], 0xFF000000, 0.30f);
+                t[T_DIVIDER] = blend(t[T_DIVIDER], 0xFF000000, 0.30f);
+                break;
+            case TOP_BAR_GLASS:
+                glass = true;
+                t[T_TOOLBAR] = blend(t[T_DECK], ink, light ? 0.04f : 0.06f);
+                t[T_CHIP] = blend(t[T_TOOLBAR], ink, light ? 0.06f : 0.08f);
+                t[T_DIVIDER] = blend(t[T_TOOLBAR], ink, 0.22f);
+                break;
+            case TOP_BAR_ACCENT:
+                t[T_TOOLBAR] = blend(t[T_DECK], t[T_ACCENT], light ? 0.14f : 0.18f);
+                t[T_CHIP] = blend(t[T_KEY], t[T_ACCENT], light ? 0.16f : 0.24f);
+                t[T_DIVIDER] = blend(t[T_DECK], t[T_ACCENT], 0.55f);
+                break;
+            default:
+                break;
+        }
+        // Re-enforce readability after every override.
+        t[T_PRIMARY] = ensureContrast(t[T_PRIMARY], t[T_KEY], 4.5);
+        t[T_HINT] = ensureContrast(t[T_HINT], t[T_KEY], 4.5);
+        t[T_CHIP_TEXT] = ensureContrast(ensureContrast(t[T_CHIP_TEXT], t[T_CHIP], 4.5), t[T_TOOLBAR], 4.5);
+        return new RedlineTheme(base.id, base.name, base.subtitle, light, t, glass);
+    }
+
+    /** HSV (h in degrees, s/v in 0..1) to opaque ARGB. */
+    public static int hsv(float h, float s, float v) {
+        return android.graphics.Color.HSVToColor(new float[]{((h % 360f) + 360f) % 360f,
+                Math.max(0f, Math.min(1f, s)), Math.max(0f, Math.min(1f, v))});
+    }
+
+    /** Linear RGB mix of two colours (keeps {@code c0}'s alpha). */
+    public static int mix(int c0, int c1, float t) {
+        return blend(c0, c1, t);
+    }
+    // ── end A1 ──
+
     public static final RedlineTheme[] ALL = new RedlineTheme[]{
+            OMEGA_SOVEREIGN,
             REDLINE_CRIMSON,
+            // ── A1 ──
+            PURE_OLED,
+            BLOODMOON,
+            OBSIDIAN_EMBER,
+            ROSE_GRIMOIRE,
+            VIOLET_HEX,
+            TOXIC_SIGIL,
+            GOLD_RELIC,
+            ABYSS_TEAL,
+            CUSTOM_ACCENT,
+            // ── end A1 ──
+            AXIOM_VOID,
+            AETHERIUM_GOLD,
             SITH_LORD,
             CYBER_PULSE,
             AMBER_TERMINAL,

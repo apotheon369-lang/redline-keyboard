@@ -56,9 +56,11 @@ public final class RedlineKeyboardView extends ViewGroup {
         void onCursorMove(int delta);
         void onTextEditingAction(RedlineTextEditingPanel.Action action, boolean selecting);
         void onSuggestionPicked(String word);
+        void onSwipePreview(float[] xs, float[] ys, int count, float keyWidth, int shiftState);
         void onSwipeGesture(float[] xs, float[] ys, int count, float keyWidth, int shiftState);
         void onKeyGeometryChanged(float[] centersX, float[] centersY, float keyWidth);
         void onVoiceToggle();
+        void onLinkGrab();
         void onShiftToggle();
         void onShiftLock();
         void onCtrlToggle();
@@ -71,6 +73,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         boolean isClipPinned(String item);
         void onToggleClipPin(String item);
         void onClearRecentClips();
+        /** AXIOM command on the selection, or the current line / paragraph (see AxiomEngine.scopeOf). */
+        void onAxiomCommand(int cmd);
         List<String> getSnippets();
     }
 
@@ -83,8 +87,7 @@ public final class RedlineKeyboardView extends ViewGroup {
         MATH,
         MARKDOWN,
         EDITING,
-        ULTRON_MENU,
-        ARCADE
+        ULTRON_MENU
     }
 
     public static final int SHIFT_OFF = 0;
@@ -93,20 +96,19 @@ public final class RedlineKeyboardView extends ViewGroup {
 
     private static final int MAX_SWIPE_PTS = 256;
     private static final int MAX_GLOW_SLOTS = 12;
-    private static final float TOOLBAR_HEIGHT_DP = 48f;
+    private static final float TOOLBAR_HEIGHT_DP = 48f; // A2: legacy default only; live height = toolbarHeightPx()
     private static final long SWIPE_TAIL_LIFE_MS = 220L;
     private static final long SWIPE_FADE_MS = 220L;
     private static final int SWIPE_TAPER_BUCKETS = 8;
 
     // Hoisted Ultron Menu static tables (zero per-frame array/String allocation)
-    private static final String[] ULTRON_TAB_LABELS = { "ARCADE", "TOOLS", "FX & SFX" };
     private static final String[] ULTRON_TOOL_TITLES = {
             "🔐 GEN PASS",
             "🕒 TIMESTAMP",
             "🔑 HEX TOKEN",
             "🧹 CLEAR CLIPS",
             "⌨ TERMINAL DECK",
-            "✕ BACK TO KEYS"
+            "✥ KEYSTUDIO"
     };
     private static final String[] ULTRON_TOOL_SUBS = {
             "16-char strong password",
@@ -114,29 +116,33 @@ public final class RedlineKeyboardView extends ViewGroup {
             "12-byte random hex",
             "Wipe recent clipboard",
             "OFF · Show >_ dev strip",
-            "Resume typing"
+            "Move & resize any key"
     };
     private static final String ULTRON_DEV_ON_SUB = "ON · Hide >_ dev strip";
-    private static final int[] ULTRON_TOOL_ACCENTS = {
-            0xFF00E5FF,
-            0xFF2BFF8C,
-            0xFFFFE14A,
-            0xFFFF2A44,
-            0xFFFF3DF0,
-            0xFFFF8FA3
-    };
+    // ── A1: ULTRON card accents derive from the active theme (rebuilt in applyPrefs, never per frame) ──
+    private final int[] ULTRON_TOOL_ACCENTS = new int[6];
     private static final String[] ULTRON_FX_SUBS = {
             "Tap to cycle SFX profile",
             "Glide typing engine",
             "Tap for strong pulse test",
             "Resume typing"
     };
-    private static final int[] ULTRON_FX_ACCENTS = {
-            0xFFFF2A44,
-            0xFF2BFF8C,
-            0xFF00E5FF,
-            0xFFFF8FA3
-    };
+    private final int[] ULTRON_FX_ACCENTS = new int[4];
+
+    private void rebuildThemeAccents() {
+        RedlineTheme t = theme;
+        ULTRON_TOOL_ACCENTS[0] = t.accentPrimary;
+        ULTRON_TOOL_ACCENTS[1] = t.barAccent;
+        ULTRON_TOOL_ACCENTS[2] = t.neonCore;
+        ULTRON_TOOL_ACCENTS[3] = t.accentPrimary;
+        ULTRON_TOOL_ACCENTS[4] = t.accentSecondary;
+        ULTRON_TOOL_ACCENTS[5] = t.hintText;
+        ULTRON_FX_ACCENTS[0] = t.accentPrimary;
+        ULTRON_FX_ACCENTS[1] = t.accentSecondary;
+        ULTRON_FX_ACCENTS[2] = t.barAccent;
+        ULTRON_FX_ACCENTS[3] = t.hintText;
+    }
+    // ── end A1 ──
     private static final String ULTRON_SWIPE_ON = "⚡ SWIPE: ON";
     private static final String ULTRON_SWIPE_OFF = "⚡ SWIPE: OFF";
     private static final String ULTRON_HAPTICS_TITLE = "📳 HAPTICS";
@@ -146,11 +152,49 @@ public final class RedlineKeyboardView extends ViewGroup {
     private final Handler handler = new Handler(Looper.getMainLooper());
     private RedlineSoundEngine soundEngine;
     private RedlinePrefs prefsRef;
-    private RedlineArcadeGame arcadeGame;
-    private final RectF[] ultronMenuRects = new RectF[6];
-    private final RectF[] ultronTabRects = new RectF[3];
+    private final RectF[] ultronMenuRects = new RectF[AxiomEngine.COUNT_COMMANDS]; // 12: AXIOM grid is the largest
+    private final RectF[] ultronTabRects = new RectF[4];
     private int ultronMenuTab = 0;
-    private boolean ultronHyperMode = false;
+    // ── A4: ULTRON menu polish + TUNE (quick customise) tab ──
+    private static final int ULTRON_TAB_TUNE = 3;
+    private static final Typeface ULTRON_MONO_BOLD = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
+    private static final int TUNE_MAX_THEMES = 8;
+    private static final String[] ULTRON_TAB_TITLES = { "Δ AXIOM", "▦ TOOLS", "♪ FX", "◐ TUNE" };
+    private static final String[] ULTRON_TOOL_ICONS = { "✱", "◷", "⬡", "⌫", ">_", "✥" };
+    // AXIOM grid (index = AxiomEngine command id)
+    private static final String[] AXIOM_ICONS = { "∑", "Δ", "⇄", "Aa", "{}", "⧉", "%", "#", "≡", "⌗", "σ", "◷" };
+    private static final String[] AXIOM_NAMES = {
+            "CALC", "FORGE", "CONVERT", "CASE", "JSON", "BASE64", "URL", "SHA-256", "SORT", "COUNT", "STATS", "TIME" };
+    private static final String[] AXIOM_SUBS = {
+            "line → = result", "equation → prompt", "5 km to mi", "cycle 7 cases", "pretty ⇄ min",
+            "encode ⇄ decode", "encode ⇄ decode", "append digest", "lines A→Z, dedupe", "chars · tokens",
+            "Σ μ σ med", "ISO stamp" };
+    private static final String[] ULTRON_TOOL_NAMES = {
+            "GEN PASS", "TIMESTAMP", "HEX TOKEN", "CLEAR CLIPS", "TERMINAL DECK", "KEYSTUDIO" };
+    private static final String[] ULTRON_FX_ICONS = { "♪", "⚡︎", "≋", "✕" };
+    private static final String[] TUNE_TOGGLE_LABELS = { "REACTIVE FX", "SWEEP", "LASER RAIL", "KEY POPUP" };
+    // Quick-tune key height follows A2's real geometry pref (32..72dp), labels prebuilt for the draw path
+    private static final String[] TUNE_HEIGHT_LABELS = new String[41];
+    static {
+        for (int i = 0; i < TUNE_HEIGHT_LABELS.length; i++) TUNE_HEIGHT_LABELS[i] = (32 + i) + "dp";
+    }
+    private final RectF[] tuneThemeRects = newUltronRects(TUNE_MAX_THEMES);
+    private final RectF[] tuneToggleRects = newUltronRects(4);
+    private final RectF tuneMinusRect = new RectF();
+    private final RectF tunePlusRect = new RectF();
+    private final RectF tuneValueRect = new RectF();
+    private final RectF tuneSettingsRect = new RectF();
+    private final RectF ultronFlashRect = new RectF();
+    private long ultronFlashAt = 0L;
+    private String cachedSoundName = null;
+    private String cachedSoundName2 = null;
+
+    private static RectF[] newUltronRects(int n) {
+        RectF[] out = new RectF[n];
+        for (int i = 0; i < n; i++) out[i] = new RectF();
+        return out;
+    }
+    // ── end A4 fields ──
     private String cachedSoundProfileLabel = null;
     private String cachedSoundCardTitle = "🔊 SOUND: SITH";
 
@@ -211,6 +255,10 @@ public final class RedlineKeyboardView extends ViewGroup {
     private int heightPct = 104;
     private int keyRadiusDp = 6;
     private final KeySkin skin;
+    private final RedlineDeckFx deckFx;
+    // ── A3: motion ──
+    private final RedlineMotion motion;
+    private final Runnable ambientTick = this::invalidate;
     private boolean showAltHints = true;
     private boolean numberRow = true;
     private boolean swipeTypingEnabled = true;
@@ -279,6 +327,31 @@ public final class RedlineKeyboardView extends ViewGroup {
     private final RectF keyAreaRect = new RectF();
     private float keyRowHeight = 0f;
     private int keyRowCount = 0;
+
+    // ── A2: sizing ──────────────────────────────────────────────────────
+    // Real dp geometry from Settings. Keyboard height = toolbar + sum(row pitches) + bottom pad + nav inset.
+    private static final int MAX_GEO_ROWS = 8;
+    private static final float MIN_HIT_DP = 40f;        // minimum touch row pitch, even when keys look small
+    private float geoKeyHeightDp = 46f;
+    private float geoRowGapDp = 6f;
+    private float geoKeyGapDp = 6f;
+    private float geoSideMarginDp = 3f;
+    private float geoBottomPadDp = 10f;
+    private float geoToolbarDp = 48f;
+    private float geoToolbarTextScale = 1f;
+    private float geoNumRowFrac = 0.88f;
+    private float geoSpaceRowFrac = 1f;
+    private float geoSpaceWidthScale = 1f;
+    private int geoLayoutMode = RedlinePrefs.LAYOUT_FULL;
+    private float geoOneHandFrac = 0.8f;
+    private float geoSplitGapFrac = 0.2f;
+    private boolean geoAutoSplit = true;
+    private int geoArrangement = KeyboardLayouts.ARR_QWERTY;
+    private final float[] rowTopPx = new float[MAX_GEO_ROWS + 1];
+    private final RectF oneHandHandleRect = new RectF();
+    private final RectF oneHandSwapRect = new RectF();
+    private final RectF oneHandExpandRect = new RectF();
+    // ── end A2 fields ───────────────────────────────────────────────────
     private final RedlineTextEditingPanel textEditingPanel;
     private final Button textEditingShortcut;
     private final Rect textEditingShortcutBounds = new Rect();
@@ -377,6 +450,7 @@ public final class RedlineKeyboardView extends ViewGroup {
     private final Path swipePath = new Path();
     private boolean swipePathDirty = true;
     private long swipeFadeEndMs = 0L;
+    private long lastSwipePreviewMs = 0L;
 
     // 12-slot dt-normalized spring & ease-out-cubic afterglow ring buffer (zero allocation)
     private final KeySpec[] glowKeys = new KeySpec[MAX_GLOW_SLOTS];
@@ -444,12 +518,11 @@ public final class RedlineKeyboardView extends ViewGroup {
             return;
         }
         if (pressedKey.code == KeySpec.CODE_SPACE) {
-            if (listener != null) {
-                listener.onHaptic(false);
-                listener.onSwitchIme();
-            }
+            // Long-hold space cycles the script: LATIN -> ENOCHIAN -> R'LYEHIAN -> LATIN.
+            // The space key shows the active script's name; the system nav-bar keyboard icon still switches IMEs.
+            if (listener != null) listener.onHaptic(false);
             resetTouchState();
-            invalidate();
+            cycleScript();
             return;
         }
         if (pressedKey.altCode != 0) {
@@ -497,6 +570,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         this.dp = context.getResources().getDisplayMetrics().density;
         this.approxKeyWidth = 36f * this.dp;
         this.skin = new KeySkin(this.dp);
+        this.deckFx = new RedlineDeckFx(this.dp);
+        this.motion = new RedlineMotion(this.dp); // ── A3: motion ──
         this.panelScroller = new OverScroller(context);
         ViewConfiguration vc = ViewConfiguration.get(context);
         this.minFlingVelocity = vc.getScaledMinimumFlingVelocity();
@@ -540,16 +615,6 @@ public final class RedlineKeyboardView extends ViewGroup {
         rebuildKeyRows();
     }
 
-    private RedlineArcadeGame ensureArcadeGame() {
-        if (arcadeGame == null) {
-            arcadeGame = new RedlineArcadeGame(getContext());
-            if (prefsRef != null) {
-                arcadeGame.applySettings(prefsRef);
-            }
-        }
-        return arcadeGame;
-    }
-
     public void setListener(Listener listener) {
         boolean changed = (this.listener != listener);
         this.listener = listener;
@@ -566,12 +631,10 @@ public final class RedlineKeyboardView extends ViewGroup {
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         cancelAllActivity();
+        finishKeyStudio(true); // KEYSTUDIO: keyboard hidden mid-edit keeps the work
         handler.removeCallbacks(clearBannerRunnable);
         transientBanner = null;
         releaseDeckCache();
-        if (arcadeGame != null) {
-            arcadeGame.release();
-        }
     }
 
     @Override
@@ -579,6 +642,7 @@ public final class RedlineKeyboardView extends ViewGroup {
         super.onVisibilityChanged(changedView, visibility);
         if (visibility != VISIBLE) {
             cancelAllActivity();
+            motion.onHidden(); // ── A3: motion ──
             lastFrameTimeMs = 0L;
         } else if (voiceListening) {
             lastFrameTimeMs = 0L;
@@ -653,33 +717,21 @@ public final class RedlineKeyboardView extends ViewGroup {
         resetTouchState();
         resetPanelTouchState();
         clearAfterglows();
-        if (arcadeGame != null) {
-            arcadeGame.suspend();
-        }
-    }
-
-    /** True while the arcade panel owns the key area (volume keys then drive the game). */
-    public boolean isArcadeActive() {
-        return panelMode == PanelMode.ARCADE;
-    }
-
-    /** Volume down = BURST / confirm, volume up = pause. */
-    public void arcadeVolumeKey(boolean volumeDown) {
-        if (panelMode != PanelMode.ARCADE || arcadeGame == null) return;
-        arcadeGame.onVolumeKey(volumeDown, arcadeHost);
-        postInvalidateOnAnimation();
     }
 
     public void applyPrefs(RedlinePrefs prefs) {
         this.theme = prefs.getResolvedTheme(getContext());
+        rebuildThemeAccents(); // A1
         this.heightPct = prefs.getHeightPct();
         this.keyRadiusDp = prefs.getKeyRadiusDp();
         this.numberRow = prefs.isNumberRowEnabled();
+        loadGeometry(prefs); // A2: sizing
+        if (!studioEdit) studio.load(prefs.getStudioLayout()); // KEYSTUDIO
+        studioSnap = prefs.isStudioSnap();
         this.prefsRef = prefs;
-        if (arcadeGame != null) {
-            arcadeGame.applySettings(prefs);
-        }
         skin.load(prefs);
+        deckFx.load(prefs);
+        motion.load(prefs); // ── A3: motion ──
         showAltHints = prefs.isSkinHints();
         this.swipeTypingEnabled = prefs.isSwipeTypingEnabled();
         this.swipeUpSym = prefs.isSwipeUpSymEnabled();
@@ -820,6 +872,7 @@ public final class RedlineKeyboardView extends ViewGroup {
 
     public void setSuggestions(List<String> list, String quickPaste) {
         this.suggestions = list != null ? list : Collections.emptyList();
+        motion.onSuggestionsChanged(this.suggestions); // ── A3: motion ──
         this.quickPastePreview = quickPaste;
         int w = getWidth();
         if (w > 0 && !voiceListening && !devBarVisible && toolbarBtnCount > 0) {
@@ -879,7 +932,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             case RLYEH: rows = KeyboardLayouts.buildRlyeh(); break;
             case ALPHA:
             default:
-                rows = KeyboardLayouts.buildScriptAlpha(effectiveScript(), numberRow, alphaVariant);
+                rows = KeyboardLayouts.buildScriptAlpha(effectiveScript(), numberRow, alphaVariant, geoArrangement);
                 break;
         }
         markDeckDirty();
@@ -891,13 +944,13 @@ public final class RedlineKeyboardView extends ViewGroup {
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
         int w = MeasureSpec.getSize(widthMeasureSpec);
-        float scale = heightPct / 100f;
-        float toolbarH = TOOLBAR_HEIGHT_DP * dp;
-        // Keep keyboard height consistent across ALPHA/SYM1/SYM2/NUMPAD so switching layers never jumps or squashes rows
+        // A2: height is the exact sum of its parts, measured on the ALPHA template so switching
+        // ALPHA/SYM1/SYM2/NUMPAD never jumps: toolbar + every row pitch + bottom pad + nav inset.
         int rowCount = numberRow ? 5 : 4;
-        float baseRowH = (rowCount == 5 ? 49f : 55f) * dp * scale;
-        float padBottom = 10f * dp + systemNavBottomPx;
-        int desiredH = Math.round(toolbarH + rowCount * baseRowH + padBottom);
+        float rowsDp = 0f;
+        for (int r = 0; r < rowCount; r++) rowsDp += geoRowPitchDp(r, rowCount, numberRow);
+        float padBottom = geoBottomPadDp * dp + systemNavBottomPx;
+        int desiredH = Math.round(toolbarHeightPx() + rowsDp * dp + padBottom);
         int hMode = MeasureSpec.getMode(heightMeasureSpec);
         int hSize = MeasureSpec.getSize(heightMeasureSpec);
         int finalH = desiredH;
@@ -937,13 +990,443 @@ public final class RedlineKeyboardView extends ViewGroup {
         child.layout(left, top, right, bottom);
     }
 
+    // ── A2: sizing helpers ──────────────────────────────────────────────
+    private void loadGeometry(RedlinePrefs p) {
+        geoKeyHeightDp = p.getKeyHeightDp();
+        geoRowGapDp = p.getRowGapDp();
+        geoKeyGapDp = p.getKeyGapDp();
+        geoSideMarginDp = p.getSideMarginDp();
+        geoBottomPadDp = p.getBottomPadDp();
+        geoToolbarDp = p.getToolbarHeightDp();
+        geoToolbarTextScale = p.getToolbarTextPct() / 100f;
+        geoNumRowFrac = p.getNumberRowPct() / 100f;
+        geoSpaceRowFrac = p.getSpaceRowPct() / 100f;
+        geoSpaceWidthScale = p.getSpaceWidthPct() / 100f;
+        geoLayoutMode = p.getLayoutMode();
+        geoOneHandFrac = p.getOneHandPct() / 100f;
+        geoSplitGapFrac = p.getSplitGapPct() / 100f;
+        geoAutoSplit = p.isAutoSplit();
+        geoArrangement = p.getArrangement();
+    }
+
+    private boolean geoCompact() {
+        return geoLayoutMode == RedlinePrefs.LAYOUT_COMPACT;
+    }
+
+    private float toolbarHeightPx() {
+        return geoToolbarDp * (geoCompact() ? 0.88f : 1f) * dp;
+    }
+
+    /** Toolbar buttons grow/shrink with the bar so icons stay square-ish. */
+    private float geoToolbarBtnScale() {
+        return Math.max(0.75f, Math.min(1.3f, geoToolbarDp * (geoCompact() ? 0.88f : 1f) / 48f));
+    }
+
+    /** Visual key height (dp) for row r of n; number row and spacebar row have their own size. */
+    private float geoRowVisualDp(int r, int n, boolean hasNumberRow) {
+        float key = geoKeyHeightDp * (geoCompact() ? 0.84f : 1f);
+        if (r == n - 1) return key * geoSpaceRowFrac;
+        if (hasNumberRow && r == 0) return key * geoNumRowFrac;
+        return key;
+    }
+
+    /** Row pitch (dp) = key + row gap, never below MIN_HIT_DP so small keys keep a 40dp touch row. */
+    private float geoRowPitchDp(int r, int n, boolean hasNumberRow) {
+        float gap = geoRowGapDp * (geoCompact() ? 0.6f : 1f);
+        return Math.max(MIN_HIT_DP, geoRowVisualDp(r, n, hasNumberRow) + gap);
+    }
+
+    private float geoWeight(KeySpec k) {
+        return k.code == KeySpec.CODE_SPACE ? k.weight * geoSpaceWidthScale : k.weight;
+    }
+
+    /** Row lookup for variable-height rows (O(rows), zero alloc). */
+    private int rowIndexAt(float y) {
+        int n = keyRowCount;
+        if (n <= 0) return 0;
+        if (n > MAX_GEO_ROWS) {
+            int r = (int) ((y - keyAreaRect.top) / keyRowHeight);
+            return Math.max(0, Math.min(n - 1, r));
+        }
+        for (int r = 0; r < n; r++) {
+            if (y < rowTopPx[r + 1]) return r;
+        }
+        return n - 1;
+    }
+
+    /** One-handed handle: swap side (top button) or expand back to full width (bottom button). */
+    private boolean handleOneHandTap(float x, float y) {
+        if (oneHandHandleRect.isEmpty() || !oneHandHandleRect.contains(x, y)) return false;
+        int next = -1;
+        if (oneHandSwapRect.contains(x, y)) {
+            next = geoLayoutMode == RedlinePrefs.LAYOUT_ONE_LEFT
+                    ? RedlinePrefs.LAYOUT_ONE_RIGHT : RedlinePrefs.LAYOUT_ONE_LEFT;
+        } else if (oneHandExpandRect.contains(x, y)) {
+            next = RedlinePrefs.LAYOUT_FULL;
+        }
+        if (next >= 0) {
+            if (listener != null) listener.onHaptic(true);
+            geoLayoutMode = next;
+            markDeckDirty();
+            computeKeyBounds(getWidth(), getHeight());
+            invalidate();
+            if (prefsRef != null) prefsRef.setLayoutMode(next); // persists; live listener re-applies
+        }
+        return true; // the handle strip never leaks touches to keys
+    }
+
+    private void drawOneHandHandle(Canvas c, float radius) {
+        if (oneHandHandleRect.isEmpty()) return;
+        boolean left = geoLayoutMode == RedlinePrefs.LAYOUT_ONE_LEFT;
+        // Hairline rail on the board edge
+        pFill.setColor(RedlineTheme.withAlpha(theme.accentPrimary, 70));
+        float railX = left ? oneHandHandleRect.left : oneHandHandleRect.right - 1.5f * dp;
+        c.drawRect(railX, oneHandHandleRect.top + 6f * dp, railX + 1.5f * dp,
+                oneHandHandleRect.bottom - 6f * dp, pFill);
+        float rad = Math.min(radius, 10f * dp);
+        pFill.setColor(theme.specialKeyBg);
+        c.drawRoundRect(oneHandSwapRect, rad, rad, pFill);
+        c.drawRoundRect(oneHandExpandRect, rad, rad, pFill);
+        pStroke.setStrokeWidth(1.2f * dp);
+        pStroke.setColor(RedlineTheme.withAlpha(theme.accentPrimary, 150));
+        c.drawRoundRect(oneHandSwapRect, rad, rad, pStroke);
+        c.drawRoundRect(oneHandExpandRect, rad, rad, pStroke);
+        pSmall.setTypeface(uiTypeface);
+        pSmall.setColor(theme.primaryText);
+        pSmall.setTextSize(18f * dp);
+        drawCenteredText(c, left ? "»" : "«", oneHandSwapRect, pSmall);
+        drawCenteredText(c, "⤢", oneHandExpandRect, pSmall);
+    }
+    // ── end A2 helpers ──────────────────────────────────────────────────
+
+    // ── KEYSTUDIO: move & resize any key ───────────────────────────────────────────────────
+    private final KeyStudio studio = new KeyStudio();
+    private boolean studioEdit = false;
+    private boolean studioAny = false;       // current layer has at least one override
+    private boolean studioSnap = true;
+    private KeySpec studioSel = null;
+    private String studioSelId = null;
+    private int studioMode = 0;              // 0 idle, 1 move, 2 resize
+    private float studioDownX, studioDownY, studioBaseW = 1f, studioBaseH = 1f;
+    private final float[] studioStart = new float[4];
+    private float studioBoardW = 1f, studioAreaH = 1f;
+    private String studioLabel = "KEYSTUDIO · TAP A KEY";
+    private final RectF studioTitleRect = new RectF();
+    private final RectF studioResetKeyRect = new RectF();
+    private final RectF studioResetLayerRect = new RectF();
+    private final RectF studioSnapRect = new RectF();
+    private final RectF studioDoneRect = new RectF();
+    private final RectF studioHandleRect = new RectF();
+    private final RectF studioTmp = new RectF();
+    private final android.graphics.Path studioPath = new android.graphics.Path();
+
+    /** Opens the in-keyboard editor: drag keys to move them, drag the corner handle to resize. */
+    public void startKeyStudio() {
+        panelMode = PanelMode.NONE;
+        studioEdit = true;
+        studioSel = null;
+        studioSelId = null;
+        studioMode = 0;
+        updateStudioLabel();
+        computeKeyBounds(getWidth(), getHeight());
+        layoutStudioBar();
+        if (listener != null) listener.onHaptic(true);
+        invalidate();
+    }
+
+    public boolean isKeyStudioEditing() {
+        return studioEdit;
+    }
+
+    private void finishKeyStudio(boolean save) {
+        if (!studioEdit) return;
+        studioEdit = false;
+        studioSel = null;
+        studioSelId = null;
+        studioMode = 0;
+        if (save && prefsRef != null) prefsRef.setStudioLayout(studio.serialize());
+        computeKeyBounds(getWidth(), getHeight());
+        layoutToolbar(getWidth());
+        markDeckDirty();
+        invalidate();
+    }
+
+    private void layoutStudioBar() {
+        RectF t = toolbarRect;
+        if (t.isEmpty()) return;
+        float pad = 6f * dp;
+        float h = t.height() - pad * 2f;
+        float bw = Math.min(70f * dp, (t.width() - pad * 6f) / 5.2f);
+        float r = t.right - pad;
+        studioDoneRect.set(r - bw, t.top + pad, r, t.top + pad + h);
+        r -= bw + pad;
+        studioSnapRect.set(r - bw, t.top + pad, r, t.top + pad + h);
+        r -= bw + pad;
+        studioResetLayerRect.set(r - bw, t.top + pad, r, t.top + pad + h);
+        r -= bw + pad;
+        studioResetKeyRect.set(r - bw, t.top + pad, r, t.top + pad + h);
+        studioTitleRect.set(t.left + pad, t.top + pad, studioResetKeyRect.left - pad, t.top + pad + h);
+    }
+
+    private void updateStudioLabel() {
+        if (studioSel == null) {
+            studioLabel = studio.isEmpty() ? "KEYSTUDIO · TAP A KEY" : "KEYSTUDIO · " + studio.size() + " KEYS MOVED";
+            return;
+        }
+        String name = studioSel.code == KeySpec.CODE_SPACE ? "SPACE"
+                : (studioSel.label == null || studioSel.label.isEmpty() ? "KEY" : studioSel.label.toUpperCase(java.util.Locale.ROOT));
+        float[] o = studio.get(studioSelId);
+        int sw = o == null ? 100 : Math.round(o[2] * 100f);
+        int sh = o == null ? 100 : Math.round(o[3] * 100f);
+        studioLabel = name + " · " + sw + "%×" + sh + "%";
+    }
+
+    /** Applies the key's override (if any) to the rects computed by the normal layout pass. */
+    private void applyStudio(KeySpec k, float boardW, float areaH, float hGapHalf) {
+        float[] o = studio.get(KeyStudio.idOf(currentLayer, k));
+        if (o == null) return;
+        studioAny = true;
+        float hw = Math.max(4f * dp, k.drawRect.width() * o[2] * 0.5f);
+        float hh = Math.max(4f * dp, k.drawRect.height() * o[3] * 0.5f);
+        float cx = k.drawRect.centerX() + o[0] * boardW;
+        float cy = k.drawRect.centerY() + o[1] * areaH;
+        cx = Math.max(keyAreaRect.left + hw, Math.min(keyAreaRect.right - hw, cx));
+        cy = Math.max(keyAreaRect.top + hh, Math.min(keyAreaRect.bottom - hh, cy));
+        k.drawRect.set(cx - hw, cy - hh, cx + hw, cy + hh);
+        float minHalf = MIN_HIT_DP * dp * 0.5f;
+        k.bounds.set(k.drawRect.left - hGapHalf, Math.min(k.drawRect.top - hGapHalf, cy - minHalf),
+                k.drawRect.right + hGapHalf, Math.max(k.drawRect.bottom + hGapHalf, cy + minHalf));
+    }
+
+    /**
+     * Key under (x, y) once keys may have moved: the nearest key whose face (plus slop) contains the
+     * point wins; otherwise the normal row scan. Returns row << 8 | col, or -1. O(keys), zero alloc.
+     */
+    private int studioHit(float x, float y, boolean anyFace) {
+        int best = -1;
+        float bestD = Float.MAX_VALUE;
+        float slop = Math.max(4f * dp, geoKeyGapDp * dp * 0.5f);
+        for (int r = 0; r < rows.size(); r++) {
+            List<KeySpec> row = rows.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                RectF d = row.get(i).drawRect;
+                if (x >= d.left - slop && x <= d.right + slop && y >= d.top - slop && y <= d.bottom + slop) {
+                    float dx = (x - d.centerX()) / Math.max(1f, d.width());
+                    float dy = (y - d.centerY()) / Math.max(1f, d.height());
+                    float dd = dx * dx + dy * dy;
+                    if (dd < bestD) {
+                        bestD = dd;
+                        best = (r << 8) | i;
+                    }
+                }
+            }
+        }
+        if (best >= 0 || anyFace) return best;
+        if (keyRowCount > 0 && y >= keyAreaRect.top) {
+            int r = rowIndexAt(y);
+            List<KeySpec> row = rows.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                if (row.get(i).bounds.contains(x, y)) return (r << 8) | i;
+            }
+        }
+        return -1;
+    }
+
+    private void studioRelayout() {
+        computeKeyBounds(getWidth(), getHeight());
+        if (studioSel != null) {
+            RectF d = studioSel.drawRect;
+            float hs = 13f * dp;
+            float cx = Math.min(d.right, keyAreaRect.right - hs);
+            float cy = Math.min(d.bottom, keyAreaRect.bottom - hs);
+            studioHandleRect.set(cx - hs, cy - hs, cx + hs, cy + hs);
+        } else {
+            studioHandleRect.setEmpty();
+        }
+        updateStudioLabel();
+        invalidate();
+    }
+
+    private boolean handleStudioTouch(MotionEvent e, int action, float x, float y) {
+        switch (action) {
+            case MotionEvent.ACTION_DOWN: {
+                studioMode = 0;
+                if (y <= toolbarRect.bottom) {
+                    studioBarTap(x, y);
+                    return true;
+                }
+                if (studioSel != null && !studioHandleRect.isEmpty()) {
+                    studioTmp.set(studioHandleRect);
+                    studioTmp.inset(-8f * dp, -8f * dp);
+                    if (studioTmp.contains(x, y)) {
+                        float[] o = studio.edit(studioSelId);
+                        System.arraycopy(o, 0, studioStart, 0, 4);
+                        studioBaseW = Math.max(1f, studioSel.drawRect.width() / o[2]);
+                        studioBaseH = Math.max(1f, studioSel.drawRect.height() / o[3]);
+                        studioMode = 2;
+                        studioDownX = x;
+                        studioDownY = y;
+                        if (listener != null) listener.onHaptic(true);
+                        return true;
+                    }
+                }
+                int p = studioHit(x, y, true);
+                if (p >= 0) {
+                    studioSel = rows.get(p >> 8).get(p & 0xFF);
+                    studioSelId = KeyStudio.idOf(currentLayer, studioSel);
+                    float[] o = studio.edit(studioSelId);
+                    System.arraycopy(o, 0, studioStart, 0, 4);
+                    studioMode = 1;
+                    studioDownX = x;
+                    studioDownY = y;
+                    if (listener != null) listener.onHaptic(true);
+                } else {
+                    studioSel = null;
+                    studioSelId = null;
+                }
+                studioRelayout();
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                if (studioMode == 0 || studioSel == null) return true;
+                float[] o = studio.edit(studioSelId);
+                if (studioMode == 1) {
+                    o[0] = studioStart[0] + (x - studioDownX) / Math.max(1f, studioBoardW);
+                    o[1] = studioStart[1] + (y - studioDownY) / Math.max(1f, studioAreaH);
+                    if (studioSnap) {
+                        o[0] = Math.round(o[0] * 96f) / 96f;
+                        o[1] = Math.round(o[1] * 48f) / 48f;
+                    }
+                } else {
+                    o[2] = studioStart[2] + 2f * (x - studioDownX) / studioBaseW;
+                    o[3] = studioStart[3] + 2f * (y - studioDownY) / studioBaseH;
+                    if (studioSnap) {
+                        o[2] = Math.round(o[2] * 20f) / 20f;
+                        o[3] = Math.round(o[3] * 20f) / 20f;
+                    }
+                }
+                studio.clamp(o);
+                studioRelayout();
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (studioSelId != null) studio.prune(studioSelId);
+                studioMode = 0;
+                studioRelayout();
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private void studioBarTap(float x, float y) {
+        if (studioDoneRect.contains(x, y)) {
+            finishKeyStudio(true);
+            if (listener != null) listener.onHaptic(false);
+            return;
+        }
+        if (studioSnapRect.contains(x, y)) {
+            studioSnap = !studioSnap;
+            if (prefsRef != null) prefsRef.setStudioSnap(studioSnap);
+        } else if (studioResetKeyRect.contains(x, y)) {
+            if (studioSelId != null) studio.reset(studioSelId);
+        } else if (studioResetLayerRect.contains(x, y)) {
+            studio.resetLayer(currentLayer);
+            studioSel = null;
+            studioSelId = null;
+        } else {
+            return;
+        }
+        if (listener != null) listener.onHaptic(true);
+        studioRelayout();
+    }
+
+    private void drawStudioBarButton(Canvas c, RectF r, String label, boolean hot) {
+        setCutCorners(r, 5f * dp);
+        pFill.setColor(hot ? theme.keyPressedBg : theme.keyBg);
+        c.drawPath(keyOutline, pFill);
+        pStroke.setColor(hot ? theme.accentPrimary : RedlineTheme.withAlpha(theme.accentPrimary, 110));
+        pStroke.setStrokeWidth((hot ? 1.6f : 1f) * dp);
+        c.drawPath(keyOutline, pStroke);
+        pSmall.setTypeface(ULTRON_MONO_BOLD);
+        pSmall.setTextSize(10.5f * dp);
+        pSmall.setColor(RedlineTheme.ensureContrast(hot ? theme.primaryText : theme.hintText,
+                hot ? theme.keyPressedBg : theme.keyBg, 4.5));
+        drawFittedLabel(c, label, r, pSmall);
+    }
+
+    private void drawStudioOverlay(Canvas c) {
+        // alignment grid: 12 columns + row lines
+        pStroke.setStrokeWidth(Math.max(1f, 0.8f * dp));
+        pStroke.setColor(RedlineTheme.withAlpha(theme.accentPrimary, 34));
+        float l = keyAreaRect.left, t = keyAreaRect.top, r = keyAreaRect.right, b = keyAreaRect.bottom;
+        for (int i = 1; i < 12; i++) {
+            float gx = l + (r - l) * i / 12f;
+            c.drawLine(gx, t, gx, b, pStroke);
+        }
+        if (keyRowCount > 0 && keyRowCount <= MAX_GEO_ROWS) {
+            for (int i = 1; i < keyRowCount; i++) c.drawLine(l, rowTopPx[i], r, rowTopPx[i], pStroke);
+        }
+        // moved keys: accent tick in the corner
+        pFill.setColor(theme.accentSecondary);
+        for (int ri = 0; ri < rows.size(); ri++) {
+            List<KeySpec> row = rows.get(ri);
+            for (int i = 0; i < row.size(); i++) {
+                KeySpec k = row.get(i);
+                if (studio.get(KeyStudio.idOf(currentLayer, k)) != null) {
+                    c.drawCircle(k.drawRect.left + 4f * dp, k.drawRect.top + 4f * dp, 2.4f * dp, pFill);
+                }
+            }
+        }
+        // selection: outline, crosshair, resize handle
+        if (studioSel != null) {
+            RectF d = studioSel.drawRect;
+            pStroke.setColor(RedlineTheme.withAlpha(theme.neonCore, 70));
+            pStroke.setStrokeWidth(dp);
+            c.drawLine(l, d.centerY(), r, d.centerY(), pStroke);
+            c.drawLine(d.centerX(), t, d.centerX(), b, pStroke);
+            pStroke.setColor(theme.accentPrimary);
+            pStroke.setStrokeWidth(2f * dp);
+            c.drawRect(d, pStroke);
+            if (!studioHandleRect.isEmpty()) {
+                RectF hr = studioHandleRect;
+                studioPath.rewind();
+                studioPath.moveTo(hr.right, hr.top);
+                studioPath.lineTo(hr.right, hr.bottom);
+                studioPath.lineTo(hr.left, hr.bottom);
+                studioPath.close();
+                pFill.setColor(theme.accentPrimary);
+                c.drawPath(studioPath, pFill);
+                pStroke.setColor(theme.neonCore);
+                pStroke.setStrokeWidth(1.2f * dp);
+                c.drawPath(studioPath, pStroke);
+            }
+        }
+        // editor bar over the toolbar
+        pFill.setColor(theme.toolbarBg);
+        c.drawRect(toolbarRect, pFill);
+        pFill.setColor(theme.accentPrimary);
+        c.drawRect(toolbarRect.left, toolbarRect.bottom - 1.5f * dp, toolbarRect.right, toolbarRect.bottom, pFill);
+        pSmall.setTypeface(ULTRON_MONO_BOLD);
+        pSmall.setTextSize(11.5f * dp);
+        pSmall.setColor(RedlineTheme.ensureContrast(theme.primaryText, theme.toolbarBg, 4.5));
+        drawFittedLabel(c, studioLabel, studioTitleRect, pSmall);
+        drawStudioBarButton(c, studioResetKeyRect, "⟲ KEY", false);
+        drawStudioBarButton(c, studioResetLayerRect, "⟲ ALL", false);
+        drawStudioBarButton(c, studioSnapRect, studioSnap ? "# SNAP" : "· FREE", studioSnap);
+        drawStudioBarButton(c, studioDoneRect, "✓ DONE", true);
+    }
+    // ── end KEYSTUDIO ─────────────────────────────────────────────────────────────────────
+
     private void computeKeyBounds(int w, int h) {
         if (w <= 0 || h <= 0) return;
-        float toolbarH = TOOLBAR_HEIGHT_DP * dp;
+        // ── A2: sizing — every value below comes from Settings (dp), nothing hard-coded ──
+        float toolbarH = toolbarHeightPx();
         float leftEdge = systemLeftInsetPx;
         float rightEdge = w - systemRightInsetPx;
         float innerW = Math.max(1f, rightEdge - leftEdge);
-        float bottomReserve = 10f * dp + systemNavBottomPx;
+        float bottomReserve = geoBottomPadDp * dp + systemNavBottomPx;
 
         toolbarRect.set(leftEdge, 0, rightEdge, toolbarH);
         keyAreaRect.set(leftEdge, toolbarH, rightEdge, Math.max(toolbarH + 1f, h - bottomReserve));
@@ -959,13 +1442,60 @@ public final class RedlineKeyboardView extends ViewGroup {
         }
 
         float areaH = keyAreaRect.height();
-        float rowH = areaH / numRows;
-        keyRowHeight = rowH;
-        float hPad = 2.8f * dp;
-        float vPad = 3.0f * dp;
-        float sideMargin = 3f * dp;
+        keyRowHeight = areaH / numRows;
+        float sideMargin = geoSideMarginDp * dp;
+        float hGapHalf = geoKeyGapDp * dp * 0.5f;
+
+        // Horizontal board: full, one-handed (with swap/expand handle), or split for thumbs.
+        int mode = geoLayoutMode;
+        boolean oneLeft = mode == RedlinePrefs.LAYOUT_ONE_LEFT;
+        boolean oneRight = mode == RedlinePrefs.LAYOUT_ONE_RIGHT;
+        boolean split = mode == RedlinePrefs.LAYOUT_SPLIT
+                || (mode == RedlinePrefs.LAYOUT_FULL && geoAutoSplit && innerW >= 600f * dp);
+        float hitMinX = leftEdge;
+        float hitMaxX = rightEdge;
+        oneHandHandleRect.setEmpty();
+        oneHandSwapRect.setEmpty();
+        oneHandExpandRect.setEmpty();
+        if (oneLeft || oneRight) {
+            float handleW = Math.max(44f * dp, innerW * (1f - geoOneHandFrac));
+            handleW = Math.min(handleW, innerW * 0.45f);
+            if (oneLeft) {
+                hitMaxX = rightEdge - handleW;
+                oneHandHandleRect.set(hitMaxX, keyAreaRect.top, rightEdge, keyAreaRect.bottom);
+            } else {
+                hitMinX = leftEdge + handleW;
+                oneHandHandleRect.set(leftEdge, keyAreaRect.top, hitMinX, keyAreaRect.bottom);
+            }
+            float bw = Math.min(oneHandHandleRect.width() - 8f * dp, 56f * dp);
+            float bh = Math.max(MIN_HIT_DP * dp, Math.min(64f * dp, keyAreaRect.height() * 0.3f));
+            float cx = oneHandHandleRect.centerX();
+            float cy = oneHandHandleRect.centerY();
+            float gap = 8f * dp;
+            oneHandSwapRect.set(cx - bw * 0.5f, cy - gap * 0.5f - bh, cx + bw * 0.5f, cy - gap * 0.5f);
+            oneHandExpandRect.set(cx - bw * 0.5f, cy + gap * 0.5f, cx + bw * 0.5f, cy + gap * 0.5f + bh);
+        }
+        float boardL = hitMinX + sideMargin;
+        float boardR = hitMaxX - sideMargin;
+        float boardW = Math.max(1f, boardR - boardL);
+        float splitGapPx = split ? Math.min(boardW * 0.45f, innerW * geoSplitGapFrac) : 0f;
+
+        // Vertical: per-row pitch from the dp template, scaled to the real area so layers never jump.
+        boolean geoNumRow = currentLayer == KeyboardLayouts.Layer.ALPHA && numberRow && numRows == 5;
+        boolean geoTemplate = numRows <= MAX_GEO_ROWS;
+        float sumPitchDp = 0f;
+        if (geoTemplate) {
+            for (int r = 0; r < numRows; r++) sumPitchDp += geoRowPitchDp(r, numRows, geoNumRow);
+        }
+        float pitchScale = (geoTemplate && sumPitchDp > 0f) ? areaH / (sumPitchDp * dp) : 1f;
+        float rowTop = keyAreaRect.top;
+        if (geoTemplate) rowTopPx[0] = rowTop;
 
         boolean hasAllLetters = (currentLayer == KeyboardLayouts.Layer.ALPHA);
+        boolean studioOn = !studio.isEmpty(); // KEYSTUDIO
+        studioAny = false;
+        studioBoardW = boardW;
+        studioAreaH = areaH;
         int letterCount = 0;
         float sumLetterW = 0f;
         int maxCols = 0;
@@ -973,42 +1503,91 @@ public final class RedlineKeyboardView extends ViewGroup {
         for (int r = 0; r < numRows; r++) {
             List<KeySpec> row = rows.get(r);
             if (row.size() > maxCols) maxCols = row.size();
+
+            float pitch;
+            float visH;
+            if (geoTemplate) {
+                float pDp = geoRowPitchDp(r, numRows, geoNumRow);
+                float vDp = geoRowVisualDp(r, numRows, geoNumRow);
+                pitch = pDp * dp * pitchScale;
+                float gapPx = Math.min((pDp - vDp) * dp, pitch * 0.5f);
+                visH = Math.max(1f, pitch - gapPx);
+            } else {
+                pitch = keyRowHeight;
+                visH = Math.max(1f, pitch - geoRowGapDp * dp);
+            }
+            float top = rowTop;
+            float bottom = (r == numRows - 1) ? keyAreaRect.bottom : top + pitch;
+            rowTop = bottom;
+            if (geoTemplate) rowTopPx[r + 1] = bottom;
+            float visTop = top + (bottom - top - visH) * 0.5f;
+            float visBottom = visTop + visH;
+
             float totalWeight = 0f;
-            for (int i = 0; i < row.size(); i++) totalWeight += row.get(i).weight;
+            for (int i = 0; i < row.size(); i++) totalWeight += geoWeight(row.get(i));
             if (totalWeight <= 0f) continue;
 
-            float rowInset = sideMargin;
+            float rowInset = 0f;
             if (currentLayer == KeyboardLayouts.Layer.ALPHA && row.size() == 9 && !row.get(0).special) {
-                rowInset = innerW * 0.048f;
+                rowInset = boardW * 0.048f;
             }
-            float usableW = Math.max(1f, innerW - rowInset * 2f);
-            float top = keyAreaRect.top + r * rowH;
-            float bottom = top + rowH;
-            // Extend bottom row hit target slightly into bottom breathing padding (never into system nav bar inset)
-            float hitBottom = (r == numRows - 1) ? Math.min(h - systemNavBottomPx, bottom + 8f * dp) : bottom;
-            float curX = leftEdge + rowInset;
+            float usableW = Math.max(1f, boardW - rowInset * 2f - splitGapPx);
+            float unit = usableW / totalWeight;
+            float baseX = boardL + rowInset;
+
+            // Split point: the key boundary nearest the row's middle (a spacebar spans the gap instead).
+            float splitW = Float.MAX_VALUE;
+            if (split) {
+                float half = totalWeight * 0.5f;
+                float acc = 0f;
+                for (int i = 0; i < row.size(); i++) {
+                    float ws = acc;
+                    float we = acc + geoWeight(row.get(i));
+                    if (ws < half - 1e-4f && we > half + 1e-4f) {
+                        splitW = row.get(i).code == KeySpec.CODE_SPACE ? half
+                                : ((half - ws) < (we - half) ? ws : we);
+                        break;
+                    }
+                    if (Math.abs(we - half) <= 1e-4f) {
+                        splitW = we;
+                        break;
+                    }
+                    acc = we;
+                }
+            }
+            // Extend the last row's touch target through the bottom padding (never into the nav-bar inset)
+            float hitBottom = (r == numRows - 1) ? Math.max(bottom, h - systemNavBottomPx) : bottom;
+            float acc = 0f;
 
             for (int i = 0; i < row.size(); i++) {
                 KeySpec k = row.get(i);
-                float kw = usableW * (k.weight / totalWeight);
-                float left = curX;
-                float right = curX + kw;
+                float ws = acc;
+                float we = acc + geoWeight(k);
+                acc = we;
+                float left = baseX + ws * unit + (ws >= splitW - 1e-4f ? splitGapPx : 0f);
+                float right = baseX + we * unit + (we > splitW + 1e-4f ? splitGapPx : 0f);
+                float kw = right - left;
 
-                float hitLeft = (i == 0) ? leftEdge : left;
-                float hitRight = (i == row.size() - 1) ? rightEdge : right;
+                float hitLeft = (i == 0) ? hitMinX : left;
+                float hitRight = (i == row.size() - 1) ? hitMaxX : right;
+                if (split && Math.abs(we - splitW) <= 1e-4f) hitRight = right + splitGapPx * 0.5f;
+                if (split && Math.abs(ws - splitW) <= 1e-4f) hitLeft = left - splitGapPx * 0.5f;
                 k.bounds.set(hitLeft, top, hitRight, hitBottom);
-                k.drawRect.set(left + hPad, top + vPad, right - hPad, bottom - vPad);
-                curX = right;
+                float gx = Math.min(hGapHalf, kw * 0.3f);
+                k.drawRect.set(left + gx, visTop, right - gx, visBottom);
+
+                if (studioOn) applyStudio(k, boardW, areaH, hGapHalf); // KEYSTUDIO
 
                 if (k.isLetter()) {
                     int idx = k.code - 'a';
                     scratchCentersX[idx] = k.drawRect.centerX();
                     scratchCentersY[idx] = k.drawRect.centerY();
                     letterCount++;
-                    sumLetterW += kw;
+                    sumLetterW += k.drawRect.width();
                 }
             }
         }
+        // ── end A2 key rects ──
 
         if (hasAllLetters && letterCount == 26) {
             approxKeyWidth = sumLetterW / 26f;
@@ -1029,20 +1608,21 @@ public final class RedlineKeyboardView extends ViewGroup {
                 hasCachedKeyGeometry = true;
                 geometrySentToListener = false;
             }
-            if (listener != null && !geometrySentToListener) {
+            if (!studioEdit && listener != null && !geometrySentToListener) {
                 geometrySentToListener = true;
                 listener.onKeyGeometryChanged(cachedCentersX, cachedCentersY, cachedKeyWidth);
             }
         } else {
             // Dynamic density-scaled fallback on non-ALPHA layers (NUMPAD, SYM1, SYM2, ENOCHIAN, RLYEH)
             float fallbackCols = Math.max(4, Math.min(10, maxCols));
-            approxKeyWidth = Math.max(30f * dp, (innerW - sideMargin * 2f) / fallbackCols);
+            approxKeyWidth = Math.max(30f * dp, (innerW - sideMargin * 2f) / fallbackCols); // A2: margin from prefs
         }
 
         bakeAllKeyMetrics();
         markDeckDirty();
+        if (studioEdit) layoutStudioBar(); // KEYSTUDIO
 
-        if (panelMode != PanelMode.NONE && panelMode != PanelMode.ULTRON_MENU && panelMode != PanelMode.ARCADE) {
+        if (panelMode != PanelMode.NONE && panelMode != PanelMode.ULTRON_MENU) {
             rebuildPanelItems();
         }
     }
@@ -1134,7 +1714,8 @@ public final class RedlineKeyboardView extends ViewGroup {
                     pText.setFakeBoldText(false);
                 }
 
-                m.altTextSize = (k.altText != null && k.altText.length() > 2) ? 7.8f * dp : 9.5f * dp;
+                m.altTextSize = ((k.altText != null && k.altText.length() > 2) ? 7.8f * dp : 9.5f * dp)
+                        * Math.max(0.85f, Math.min(1.25f, fontScale)); // A2: hints track label size
             }
         }
         bakeDevBarMetrics();
@@ -1143,7 +1724,7 @@ public final class RedlineKeyboardView extends ViewGroup {
     private void bakeDevBarMetrics() {
         Typeface tf = devBarTypeface != null ? devBarTypeface : uiTypeface;
         pSmall.setTypeface(tf);
-        float baseSz = (devBarTypeface != null ? 11f : 10f) * dp;
+        float baseSz = (devBarTypeface != null ? 11f : 10f) * dp * geoToolbarTextScale; // A2
         for (int i = 0; i < devBarKeys.size(); i++) {
             KeySpec k = devBarKeys.get(i);
             KeyMetric m = devBarMetrics[i];
@@ -1219,7 +1800,7 @@ public final class RedlineKeyboardView extends ViewGroup {
 
         // Guard toolbarRect.bottom when applyPrefs() runs before first layout
         float toolbarTop = toolbarRect.bottom > 0f ? toolbarRect.top : 0f;
-        float toolbarBottom = toolbarRect.bottom > 0f ? toolbarRect.bottom : (TOOLBAR_HEIGHT_DP * dp);
+        float toolbarBottom = toolbarRect.bottom > 0f ? toolbarRect.bottom : toolbarHeightPx();
         float top = toolbarTop + 5f * dp;
         float bottom = Math.max(top + 1f, toolbarBottom - 3.5f * dp);
         float pad = 4f * dp;
@@ -1230,8 +1811,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         }
 
         if (devBarVisible) {
-            float closeW = 32f * dp;
-            float micW = 32f * dp;
+            float closeW = 32f * dp * geoToolbarBtnScale(); // A2
+            float micW = 32f * dp * geoToolbarBtnScale();
             obtainToolbarBtn("DEV_TOGGLE", "×", leftEdge + pad, top, leftEdge + pad + closeW, bottom, true);
             obtainToolbarBtn("VOICE", "🎙", rightEdge - pad - micW, top, rightEdge - pad, bottom, false);
 
@@ -1259,8 +1840,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         int visible = 3; // Tools, Script and Settings use the shared width. Edit has a larger target.
         for (RedlineToolbar tool : toolbarSlots) if (isConfigurableToolbarButton(tool)) visible++;
         float gap = 3f * dp;
-        float editW = Math.min(48f * dp, innerW * 0.17f);
-        float btnW = Math.min(34f * dp,
+        float editW = Math.min(48f * dp * geoToolbarBtnScale(), innerW * 0.17f); // A2
+        float btnW = Math.min(34f * dp * geoToolbarBtnScale(),
                 (innerW - editW - 2 * pad - (visible + 2) * gap - 82f * dp) / visible);
         btnW = Math.max(20f * dp, btnW);
         float xL = leftEdge + pad;
@@ -1300,8 +1881,7 @@ public final class RedlineKeyboardView extends ViewGroup {
     /** Zero-allocation update of suggestion/quick-paste chips on every keystroke. */
     private void layoutSuggestionChipsOnly() {
         suggestionChipCount = 0;
-        if (panelMode == PanelMode.EDITING || panelMode == PanelMode.ARCADE
-                || panelMode == PanelMode.ULTRON_MENU) return;
+        if (panelMode == PanelMode.EDITING || panelMode == PanelMode.ULTRON_MENU) return;
 
         float xL = suggestionsAreaLeft;
         float xR = suggestionsAreaRight;
@@ -1332,10 +1912,10 @@ public final class RedlineKeyboardView extends ViewGroup {
             ToolbarBtn b = toolbarButtons.get(i);
             boolean isIconBtn = "VOICE".equals(b.id) || "EMOJI".equals(b.id) || "SNIPPETS".equals(b.id)
                     || "SETTINGS".equals(b.id) || "TOOLS".equals(b.id) || "MATH".equals(b.id);
-            float sz = (isIconBtn ? 14f : 11f) * dp;
+            float sz = (isIconBtn ? 14f : 11f) * dp * geoToolbarTextScale; // A2
             boolean scriptBtn = "SCRIPT".equals(b.id);
             pSmall.setTypeface(scriptBtn ? faceFor(b.label, toolbarTypeface) : (devBarVisible ? uiTypeface : toolbarTypeface));
-            if (scriptBtn && !"ABC".equals(b.label)) sz = 13f * dp;
+            if (scriptBtn && !"ABC".equals(b.label)) sz = 13f * dp * geoToolbarTextScale;
             pSmall.setTextSize(sz);
             float avail = Math.max(1f, b.rect.width() - 4f * dp);
             float measured = pSmall.measureText(b.label);
@@ -1351,7 +1931,7 @@ public final class RedlineKeyboardView extends ViewGroup {
 
     private void bakeSuggestionChipMetrics() {
         pText.setTypeface(keyTypeface);
-        float baseSz = 12.5f * dp;
+        float baseSz = 12.5f * dp * geoToolbarTextScale; // A2
         for (int i = 0; i < suggestionChipCount; i++) {
             SuggestionChip chip = suggestionChips.get(i);
             float sz = baseSz;
@@ -1359,7 +1939,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             float maxTextW = Math.max(8f * dp, chip.rect.width() - 6f * dp);
             float measured = pText.measureText(chip.displayLabel);
             if (measured > maxTextW) {
-                sz = Math.max(9.2f * dp, baseSz * (maxTextW / measured));
+                sz = Math.max(9.2f * dp * Math.min(1f, geoToolbarTextScale), baseSz * (maxTextW / measured));
                 pText.setTextSize(sz);
             }
             chip.fittedTextSize = sz;
@@ -1375,7 +1955,10 @@ public final class RedlineKeyboardView extends ViewGroup {
         boolean active;
         switch (tool) {
             case CLIP: active = panelMode == PanelMode.CLIPBOARD; break;
-            case ULTRON: active = panelMode == PanelMode.ULTRON_MENU || panelMode == PanelMode.ARCADE; break;
+            case ULTRON: active = panelMode == PanelMode.ULTRON_MENU; break;
+            case AXIOM: active = panelMode == PanelMode.ULTRON_MENU && ultronMenuTab == 0; break;
+            case TUNE: active = panelMode == PanelMode.ULTRON_MENU && ultronMenuTab == ULTRON_TAB_TUNE; break;
+            case STUDIO: active = studioEdit; break;
             case MATH: active = panelMode == PanelMode.MATH; break;
             case MARKDOWN: active = panelMode == PanelMode.MARKDOWN; break;
             case EMOJI: active = panelMode == PanelMode.EMOJI; break;
@@ -1401,7 +1984,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             return;
         }
 
-        float tbBottom = toolbarRect.bottom > 0f ? toolbarRect.bottom : (TOOLBAR_HEIGHT_DP * dp);
+        float tbBottom = toolbarRect.bottom > 0f ? toolbarRect.bottom : toolbarHeightPx();
         for (int i = 0; i < toolbarBtnCount; i++) {
             ToolbarBtn button = toolbarButtons.get(i);
             if (!button.id.equals(RedlineToolbar.EDITING.name())) continue;
@@ -1440,7 +2023,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             this.panelOverscrollY = 0f;
             if (mode == PanelMode.ULTRON_MENU) {
                 layoutUltronMenu();
-            } else if (mode != PanelMode.EDITING && mode != PanelMode.ARCADE) {
+            } else if (mode != PanelMode.EDITING) {
                 rebuildPanelItems();
             }
         }
@@ -1452,16 +2035,23 @@ public final class RedlineKeyboardView extends ViewGroup {
     private void layoutUltronMenu() {
         for (int i = 0; i < ultronTabRects.length; i++) ultronTabRects[i].setEmpty();
         for (int i = 0; i < ultronMenuRects.length; i++) ultronMenuRects[i].setEmpty();
+        for (RectF r : tuneThemeRects) r.setEmpty();
+        for (RectF r : tuneToggleRects) r.setEmpty();
+        tuneMinusRect.setEmpty();
+        tunePlusRect.setEmpty();
+        tuneValueRect.setEmpty();
+        tuneSettingsRect.setEmpty();
         if (keyAreaRect.width() <= 0f || keyAreaRect.height() <= 0f) return;
 
+        int tabs = ultronTabRects.length;
         float pad = 10f * dp;
         float gap = Math.min(7f * dp, keyAreaRect.height() / 14f);
-        float tabH = Math.min(44f * dp, Math.max(32f * dp, keyAreaRect.height() * 0.25f));
+        float tabH = Math.min(44f * dp, Math.max(32f * dp, keyAreaRect.height() * 0.22f));
         float tabTop = keyAreaRect.top + gap;
         float gridW = Math.max(0f, keyAreaRect.width() - pad * 2f);
-        float tabW = (gridW - gap * 2f) / 3f;
+        float tabW = (gridW - gap * (tabs - 1)) / tabs;
 
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < tabs; i++) {
             float tl = keyAreaRect.left + pad + i * (tabW + gap);
             ultronTabRects[i].set(tl, tabTop, tl + tabW, tabTop + tabH);
         }
@@ -1471,17 +2061,16 @@ public final class RedlineKeyboardView extends ViewGroup {
         float left = keyAreaRect.left + pad;
 
         if (ultronMenuTab == 0) {
-            float heroH = (gridH - gap * 2f) * 0.42f;
-            float midH = (gridH - gap * 2f) * 0.34f;
-            float botH = gridH - gap * 2f - heroH - midH;
-            float halfW = (gridW - gap) * 0.5f;
-
-            ultronMenuRects[0].set(left, gridTop, left + gridW, gridTop + heroH);
-            float midTop = gridTop + heroH + gap;
-            ultronMenuRects[1].set(left, midTop, left + halfW, midTop + midH);
-            ultronMenuRects[2].set(left + halfW + gap, midTop, left + gridW, midTop + midH);
-            float botTop = midTop + midH + gap;
-            ultronMenuRects[3].set(left, botTop, left + gridW, botTop + botH);
+            // AXIOM: 4 × 3 command grid
+            float cellW = (gridW - gap * 3f) / 4f;
+            float cellH = (gridH - gap * 2f) / 3f;
+            for (int i = 0; i < AxiomEngine.COUNT_COMMANDS; i++) {
+                int col = i % 4;
+                int row = i / 4;
+                float l = left + col * (cellW + gap);
+                float t = gridTop + row * (cellH + gap);
+                ultronMenuRects[i].set(l, t, l + cellW, t + cellH);
+            }
         } else if (ultronMenuTab == 1) {
             float cellW = (gridW - gap) * 0.5f;
             float cellH = (gridH - gap * 2f) / 3f;
@@ -1492,7 +2081,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                 float t = gridTop + row * (cellH + gap);
                 ultronMenuRects[i].set(l, t, l + cellW, t + cellH);
             }
-        } else {
+        } else if (ultronMenuTab == 2) {
             float cellW = (gridW - gap) * 0.5f;
             float cellH = (gridH - gap) * 0.5f;
             for (int i = 0; i < 4; i++) {
@@ -1502,6 +2091,38 @@ public final class RedlineKeyboardView extends ViewGroup {
                 float t = gridTop + row * (cellH + gap);
                 ultronMenuRects[i].set(l, t, l + cellW, t + cellH);
             }
+        } else {
+            layoutTunePanel(left, gridTop, gridW, gridH, gap);
+        }
+    }
+
+    /** TUNE tab: theme swatch row · key-height stepper + full settings · animation toggles. */
+    private void layoutTunePanel(float left, float top, float w, float h, float gap) {
+        float rowA = (h - gap * 2f) * 0.36f;
+        float rowB = (h - gap * 2f) * 0.30f;
+        float rowC = (h - gap * 2f) - rowA - rowB;
+
+        int themes = Math.min(TUNE_MAX_THEMES, RedlineTheme.ALL.length);
+        float sw = (w - gap * (themes - 1)) / Math.max(1, themes);
+        for (int i = 0; i < themes; i++) {
+            float l = left + i * (sw + gap);
+            tuneThemeRects[i].set(l, top, l + sw, top + rowA);
+        }
+
+        float bTop = top + rowA + gap;
+        float settingsW = w * 0.34f;
+        float stepW = Math.min(rowB * 1.25f, 56f * dp);
+        tuneMinusRect.set(left, bTop, left + stepW, bTop + rowB);
+        float valR = left + w - settingsW - gap - stepW - gap;
+        tuneValueRect.set(tuneMinusRect.right + gap, bTop, valR, bTop + rowB);
+        tunePlusRect.set(valR + gap, bTop, valR + gap + stepW, bTop + rowB);
+        tuneSettingsRect.set(left + w - settingsW, bTop, left + w, bTop + rowB);
+
+        float cTop = bTop + rowB + gap;
+        float tw = (w - gap * 3f) / 4f;
+        for (int i = 0; i < 4; i++) {
+            float l = left + i * (tw + gap);
+            tuneToggleRects[i].set(l, cTop, l + tw, cTop + rowC);
         }
     }
 
@@ -1511,8 +2132,7 @@ public final class RedlineKeyboardView extends ViewGroup {
         panelScroller.abortAnimation();
         panelOverscrollY = 0f;
         if (panelMode == PanelMode.NONE || panelMode == PanelMode.EDITING
-                || panelMode == PanelMode.ULTRON_MENU || panelMode == PanelMode.ARCADE
-                || keyAreaRect.width() <= 0f) {
+                || panelMode == PanelMode.ULTRON_MENU || keyAreaRect.width() <= 0f) {
             return;
         }
 
@@ -1731,6 +2351,9 @@ public final class RedlineKeyboardView extends ViewGroup {
         return panelMode == PanelMode.NONE
                 && !voiceListening
                 && !skin.animates()
+                && !deckFx.animatesBackdrop()
+                && !motion.blocksDeckCache() // ── A3: motion ──
+                && !studioEdit && !studioAny // KEYSTUDIO: moved keys may overlap cells
                 && !shadowOverflowsKeyBounds();
     }
 
@@ -1797,6 +2420,7 @@ public final class RedlineKeyboardView extends ViewGroup {
     private void drawStaticDeckContents(Canvas c, int w, int h, long now) {
         pDeck.setColor(theme.deckBg);
         c.drawRect(0, 0, w, h, pDeck);
+        deckFx.drawBackdrop(c, keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, h, theme, neonFactor, now);
         drawToolbarStrip(c, w, now, 0.00833f, true);
 
         float radius = keyRadiusDp * dp;
@@ -1811,6 +2435,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                 drawKey(c, key, m, radius, false, 0f, 0f, now);
             }
         }
+        drawOneHandHandle(c, radius); // A2
     }
 
     private void drawToolbarStrip(Canvas c, int w, long now, float dt, boolean staticIdleOnly) {
@@ -1820,6 +2445,14 @@ public final class RedlineKeyboardView extends ViewGroup {
         }
         pFill.setColor(theme.toolbarBg);
         c.drawRect(toolbarRect, pFill);
+        // ── A1: transparent-glass top bar — frosted upper sheen + bright top hairline ──
+        if (theme.barGlass) {
+            pFill.setColor(RedlineTheme.withAlpha(theme.isLight ? 0xFFFFFFFF : theme.primaryText, theme.isLight ? 70 : 14));
+            c.drawRect(toolbarRect.left, toolbarRect.top, toolbarRect.right, toolbarRect.centerY(), pFill);
+            pFill.setColor(RedlineTheme.withAlpha(theme.primaryText, theme.isLight ? 60 : 46));
+            c.drawRect(toolbarRect.left, toolbarRect.top, toolbarRect.right, toolbarRect.top + Math.max(1f, dp), pFill);
+        }
+        // ── end A1 ──
 
         if (neonFactor > 0.05f && horizonBleedShader != null) {
             pFill.setShader(horizonBleedShader);
@@ -1827,15 +2460,8 @@ public final class RedlineKeyboardView extends ViewGroup {
             pFill.setShader(null);
         }
 
-        // Broken rail and status lights echo the low-resolution controls.
-        pFill.setColor(theme.dividerColor);
-        c.drawRect(toolbarRect.left, 0, toolbarRect.right, dp, pFill);
-        pFill.setColor((!staticIdleOnly && voiceListening) ? theme.accentSecondary : theme.accentPrimary);
-        c.drawRect(toolbarRect.left + 6f * dp, 0,
-                Math.min(toolbarRect.left + 47f * dp, toolbarRect.right), 2f * dp, pFill);
-        pFill.setColor(theme.accentSecondary);
-        c.drawRect(toolbarRect.right - 14f * dp, 0, toolbarRect.right - 10f * dp, 2f * dp, pFill);
-        c.drawRect(toolbarRect.right - 7f * dp, 0, toolbarRect.right - 4f * dp, 2f * dp, pFill);
+        // OMEGA precision laser cadence rail + status LEDs
+        deckFx.drawCadenceRail(c, toolbarRect, theme, neonFactor, !staticIdleOnly && voiceListening, incognito);
 
         pFill.setColor(theme.dividerColor);
         c.drawRect(0, toolbarRect.bottom - 1f, w, toolbarRect.bottom, pFill);
@@ -1857,6 +2483,11 @@ public final class RedlineKeyboardView extends ViewGroup {
 
         // O(1)/frame shader matrix update inside KeySkin
         skin.beginFrame(now, w);
+        // ── A3: motion ──
+        motion.beginFrame(dt, panelMode.ordinal(), PanelMode.NONE.ordinal());
+        skin.fxAltColor = theme.accentSecondary;
+        skin.fxPrimaryColor = theme.accentPrimary;
+        skin.fxCoreColor = theme.neonCore;
 
         boolean needsNextFrame = false;
         boolean animOn = animatorsEnabled();
@@ -1871,22 +2502,24 @@ public final class RedlineKeyboardView extends ViewGroup {
                 needsNextFrame = true;
             }
 
+            if (motion.isAnimating()) needsNextFrame = true; // ── A3: motion ── toolbar stagger in every panel
             if (panelMode == PanelMode.EDITING) {
                 if (needsNextFrame) postInvalidateOnAnimation();
                 return;
             }
-            if (panelMode == PanelMode.ARCADE) {
-                RedlineArcadeGame game = ensureArcadeGame();
-                game.updateAndDraw(c, keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, keyAreaRect.bottom, arcadeHost);
-                if (game.needsFrame() || needsNextFrame) postInvalidateOnAnimation();
-                return;
-            }
             if (panelMode == PanelMode.ULTRON_MENU) {
-                drawUltronMenu(c);
-                if (needsNextFrame) postInvalidateOnAnimation();
+                motion.beginPanelContent(c); // ── A3: motion ──
+                drawUltronMenu(c, now);
+                motion.endPanelContent(c, keyAreaRect, theme.deckBg);
+                if (motion.isAnimating()) needsNextFrame = true;
+                if (needsNextFrame || (animOn && deckFx.animatesBackdrop())) postInvalidateOnAnimation();
                 return;
             }
-            if (drawPanel(c, dt) || needsNextFrame) {
+            motion.beginPanelContent(c); // ── A3: motion ──
+            boolean panelLive = drawPanel(c, dt);
+            motion.endPanelContent(c, keyAreaRect, theme.deckBg);
+            if (motion.isAnimating()) needsNextFrame = true;
+            if (panelLive || needsNextFrame) {
                 postInvalidateOnAnimation();
             }
             return;
@@ -1944,6 +2577,17 @@ public final class RedlineKeyboardView extends ViewGroup {
             clearAfterglows();
         }
 
+        // Step OMEGA reactive shockwaves, micro-sparks & kinetic cadence rail
+        if (animOn) {
+            deckFx.step(dt);
+        } else {
+            deckFx.clearTransients();
+        }
+        boolean hasDeckTransients = animOn && deckFx.hasActiveTransients();
+        if (hasDeckTransients) {
+            needsNextFrame = true;
+        }
+
         float radius = keyRadiusDp * dp;
 
         // 1. Static idle-deck cache fast path OR full draw fallback
@@ -1953,6 +2597,9 @@ public final class RedlineKeyboardView extends ViewGroup {
             boolean liveDevPress = devBarVisible && pressedKey != null && isDevBarKey(pressedKey);
             if (voiceListening || transientBanner != null || liveDevPress) {
                 drawToolbarStrip(c, w, now, dt, false);
+            } else if (hasDeckTransients) {
+                // O(1) live cadence rail refresh without rebuilding toolbar or RenderNode
+                deckFx.drawCadenceRail(c, toolbarRect, theme, neonFactor, false, incognito);
             }
 
             // Redraw ONLY animating/glowing keys & currently pressed key over cleared bounds
@@ -1971,9 +2618,22 @@ public final class RedlineKeyboardView extends ViewGroup {
                 KeyMetric pm = getMetricForSlot(pressedRow, pressedCol, pressedKey);
                 drawKey(c, pressedKey, pm, radius, true, 0f, pressedSpringDisp, now);
             }
+            if (hasDeckTransients) {
+                c.save();
+                c.clipRect(keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, h);
+                deckFx.drawReactiveUnderlay(c, neonFactor * 0.72f);
+                c.restore();
+            }
         } else {
             pDeck.setColor(theme.deckBg);
             c.drawRect(0, 0, w, h, pDeck);
+            deckFx.drawBackdrop(c, keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, h, theme, neonFactor, now);
+            if (hasDeckTransients) {
+                c.save();
+                c.clipRect(keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, h);
+                deckFx.drawReactiveUnderlay(c, neonFactor);
+                c.restore();
+            }
             drawToolbarStrip(c, w, now, dt, false);
 
             int numRows = rows.size();
@@ -1990,6 +2650,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                     drawKey(c, key, m, radius, isP, ag, disp, now);
                 }
             }
+            drawOneHandHandle(c, radius); // A2
         }
 
         // 2. Overlay press FX (recompute keyOutline per key before skin.drawPress!)
@@ -2019,7 +2680,18 @@ public final class RedlineKeyboardView extends ViewGroup {
             }
         }
 
-        if (skin.animates() || (hasActiveKey && skin.pressFx == KeySkin.FX_GLITCH)) {
+        if (hasDeckTransients) {
+            c.save();
+            c.clipRect(keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, h);
+            deckFx.drawSparksOverlay(c, neonFactor);
+            c.restore();
+        }
+        // ── A3: motion ── impacts, embers, swipe afterimage, combo heat, word fly-up, panel-return veil
+        if (motion.drawKeyboardOverlays(c, theme, keyAreaRect, toolbarRect, neonFactor)) needsNextFrame = true;
+
+        if (skin.animates()
+                || (hasActiveKey && (skin.pressFx == KeySkin.FX_GLITCH || skin.pressFx == KeySkin.FX_ARC_BOLT
+                        || skin.pressFx == KeySkin.FX_SIGIL))) { // ── A3: motion ── ambient backdrop moved to fps-capped tick below
             needsNextFrame = true;
         }
         if (voiceListening && isAttachedToWindow() && getWindowVisibility() == VISIBLE) {
@@ -2050,6 +2722,16 @@ public final class RedlineKeyboardView extends ViewGroup {
                 }
             }
         }
+        // ── A3: motion ── preview pop-out ghost + frame-rate-capped ambient backdrop tick
+        if (motion.drawPreviewGhost(c, theme)) needsNextFrame = true;
+        removeCallbacks(ambientTick);
+        if (!needsNextFrame && animOn && deckFx.animatesBackdrop()) {
+            long ambientDelay = deckFx.ambientFrameDelayMs();
+            if (ambientDelay <= 0L) needsNextFrame = true;
+            else postOnAnimationDelayed(ambientTick, ambientDelay);
+        }
+
+        if (studioEdit) drawStudioOverlay(c); // KEYSTUDIO
 
         if (needsNextFrame) {
             postInvalidateOnAnimation();
@@ -2116,7 +2798,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             for (int i = 0; i < voiceBars.length; i++) {
                 float bh = Math.max(4f * dp, voiceBars[i] * maxBarH);
                 float bx = waveLeft + i * (barW + gap);
-                pFill.setColor((i % 2 == 0) ? theme.accentPrimary : theme.accentSecondary);
+                pFill.setColor((i % 2 == 0) ? theme.accentPrimary : theme.barAccent);
                 c.drawRoundRect(bx, cy - bh / 2f, bx + barW, cy + bh / 2f, 2f * dp, 2f * dp, pFill);
             }
 
@@ -2126,7 +2808,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             if (txtRight > txtLeft + 16f * dp) {
                 String msg = !voicePartialText.isEmpty() ? voicePartialText : voiceStatusText;
                 pSmall.setTextAlign(Paint.Align.LEFT);
-                pSmall.setColor(!voicePartialText.isEmpty() ? theme.primaryText : theme.accentSecondary);
+                pSmall.setColor(!voicePartialText.isEmpty() ? theme.primaryText : theme.barAccent);
                 pSmall.setTextSize(12f * dp);
                 float availW = txtRight - txtLeft;
                 float textY = toolbarRect.centerY() - (pSmall.descent() + pSmall.ascent()) * 0.5f;
@@ -2160,12 +2842,12 @@ public final class RedlineKeyboardView extends ViewGroup {
             pFill.setColor(theme.chipBg);
             c.drawRoundRect(bannerRect, r, r, pFill);
             if (neonFactor > 0.1f) {
-                drawNeonOutline(c, bannerRect, r, theme.accentSecondary, 0.55f);
+                drawNeonOutline(c, bannerRect, r, theme.barAccent, 0.55f);
             }
-            pStroke.setColor(theme.accentSecondary);
+            pStroke.setColor(theme.barAccent);
             pStroke.setStrokeWidth(1.1f * dp);
             c.drawRoundRect(bannerRect, r, r, pStroke);
-            pSmall.setColor(theme.accentSecondary);
+            pSmall.setColor(theme.barAccent);
             pSmall.setTextSize(11.5f * dp);
             c.save();
             c.clipRect(bannerRect.left + 6f * dp, bannerRect.top, bannerRect.right - 6f * dp, bannerRect.bottom);
@@ -2179,8 +2861,13 @@ public final class RedlineKeyboardView extends ViewGroup {
             pSmall.setTypeface(toolbarTypeface);
             if (toolbarStyle == 1) r = 16f * dp;
         }
+        boolean tbStagger = !staticIdleOnly && motion.toolbarAnimating(); // ── A3: motion ──
         for (int i = 0; i < toolbarBtnCount; i++) {
             ToolbarBtn b = toolbarButtons.get(i);
+            if (tbStagger) {
+                c.save();
+                c.translate(0f, motion.toolbarOffsetY(i));
+            }
             boolean isVoiceBtn = "VOICE".equals(b.id);
             boolean flat = !devBarVisible && toolbarStyle == 2 && !b.active;
             if (useCutCorners) {
@@ -2196,7 +2883,7 @@ public final class RedlineKeyboardView extends ViewGroup {
             }
 
             if ((b.active || isVoiceBtn) && neonFactor > 0.1f) {
-                int glowCol = isVoiceBtn ? theme.accentSecondary : theme.accentPrimary;
+                int glowCol = isVoiceBtn ? theme.barAccent : theme.accentPrimary;
                 float glowStr = b.active ? 0.85f : 0.40f;
                 if (useCutCorners) {
                     drawNeonPathOutline(c, keyOutline, glowCol, glowStr);
@@ -2204,7 +2891,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                     drawNeonOutline(c, b.rect, r, glowCol, glowStr);
                 }
             }
-            pStroke.setColor(b.active ? theme.accentPrimary : (isVoiceBtn ? theme.accentSecondary : theme.keyBorder));
+            pStroke.setColor(b.active ? theme.accentPrimary : (isVoiceBtn ? theme.barAccent : theme.keyBorder));
             pStroke.setStrokeWidth(1f * dp);
             if (!flat) {
                 if (useCutCorners) c.drawPath(keyOutline, pStroke);
@@ -2213,7 +2900,7 @@ public final class RedlineKeyboardView extends ViewGroup {
 
             boolean edit = "EDITING".equals(b.id);
             pSmall.setColor(b.active && !edit ? theme.accentPrimary
-                    : (isVoiceBtn ? theme.accentSecondary : theme.primaryText));
+                    : (isVoiceBtn ? theme.barAccent : theme.barText));
             pSmall.setTextSize(b.fittedTextSize);
             boolean scriptBtn = "SCRIPT".equals(b.id);
             Typeface prevFace = pSmall.getTypeface();
@@ -2226,6 +2913,10 @@ public final class RedlineKeyboardView extends ViewGroup {
                 pStroke.setStrokeWidth(1.5f * dp);
                 if (useCutCorners) c.drawPath(keyOutline, pStroke);
                 else c.drawRoundRect(b.rect, r, r, pStroke);
+            }
+            if (tbStagger) { // ── A3: motion ──
+                c.restore();
+                motion.drawVeil(c, b.rect, theme.toolbarBg, motion.toolbarVeilAlpha(i));
             }
         }
         pSmall.setTypeface(uiTypeface);
@@ -2244,15 +2935,15 @@ public final class RedlineKeyboardView extends ViewGroup {
                 c.drawRoundRect(k.drawRect, r, r, pFill);
 
                 if (active && neonFactor > 0.05f) {
-                    drawNeonOutline(c, k.drawRect, r, theme.accentSecondary, 0.9f);
+                    drawNeonOutline(c, k.drawRect, r, theme.barAccent, 0.9f);
                 }
-                pStroke.setColor(active ? theme.accentSecondary : theme.keyBorder);
+                pStroke.setColor(active ? theme.barAccent : theme.keyBorder);
                 pStroke.setStrokeWidth(active ? 1.4f * dp : 1f * dp);
                 c.drawRoundRect(k.drawRect, r, r, pStroke);
 
                 // ◈ held CTRL / ALT: a lit LED in the key's top-left corner (clear of top-right alt hint)
                 if (ctrlOrAltHeld) {
-                    pFill.setColor(theme.accentSecondary);
+                    pFill.setColor(theme.barAccent);
                     c.drawCircle(k.drawRect.left + 4.5f * dp, k.drawRect.top + 4.5f * dp, 1.8f * dp, pFill);
                 }
 
@@ -2261,7 +2952,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                 if (hasDevAlt) {
                     boolean altHighlight = (k.code == KeySpec.CODE_CTRL && altActive)
                             || (!staticIdleOnly && k == pressedKey && swipeUpTriggered);
-                    pHint.setColor(altHighlight ? theme.accentSecondary : theme.hintText);
+                    pHint.setColor(altHighlight ? theme.barAccent : theme.hintText);
                     pHint.setTextSize((k.altText.length() > 3 ? 6.4f : 7.2f) * dp);
                     c.drawText(k.altText, k.drawRect.right - 2.5f * dp, k.drawRect.top + 8.5f * dp, pHint);
                 }
@@ -2272,7 +2963,7 @@ public final class RedlineKeyboardView extends ViewGroup {
 
                 // GPU-native translucent halo pass (zero setShadowLayer software Gaussian blur!)
                 if (glow) {
-                    int haloColor = active ? theme.accentSecondary : theme.accentPrimary;
+                    int haloColor = active ? theme.barAccent : theme.accentPrimary;
                     pSmall.setStyle(Paint.Style.STROKE);
                     pSmall.setStrokeWidth((active ? 2.6f : 1.8f) * dp);
                     pSmall.setColor(RedlineTheme.withAlpha(haloColor, Math.round((active ? 105 : 58) * neonFactor)));
@@ -2280,7 +2971,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                     pSmall.setStyle(Paint.Style.FILL);
                 }
 
-                pSmall.setColor(active ? theme.accentSecondary : theme.primaryText);
+                pSmall.setColor(active ? theme.barAccent : theme.primaryText);
                 c.drawText(k.label, tx, ty, pSmall);
             }
             pSmall.setTypeface(uiTypeface);
@@ -2288,12 +2979,17 @@ public final class RedlineKeyboardView extends ViewGroup {
         }
 
         pText.setTypeface(keyTypeface);
+        boolean sgMotion = !staticIdleOnly && motion.suggestionsAnimating(); // ── A3: motion ──
         for (int i = 0; i < suggestionChipCount; i++) {
             SuggestionChip chip = suggestionChips.get(i);
+            if (sgMotion) {
+                c.save();
+                c.translate(0f, motion.suggestionOffsetY(i));
+            }
             pFill.setColor(theme.chipBg);
             c.drawRoundRect(chip.rect, r, r, pFill);
 
-            int rim = chip.isQuickPaste ? theme.accentSecondary : (i == 0 ? theme.accentPrimary : theme.keyBorder);
+            int rim = chip.isQuickPaste ? theme.barAccent : (i == 0 ? theme.accentPrimary : theme.keyBorder);
             if ((i == 0 || chip.isQuickPaste) && neonFactor > 0.1f) {
                 drawNeonOutline(c, chip.rect, r, rim, 0.45f);
             }
@@ -2301,12 +2997,16 @@ public final class RedlineKeyboardView extends ViewGroup {
             pStroke.setStrokeWidth(1f * dp);
             c.drawRoundRect(chip.rect, r, r, pStroke);
 
-            pText.setColor(chip.isQuickPaste ? theme.accentSecondary : theme.chipText);
+            pText.setColor(chip.isQuickPaste ? theme.barAccent : theme.barText);
             pText.setTextSize(chip.fittedTextSize);
             c.save();
             c.clipRect(chip.rect.left + 2f * dp, chip.rect.top, chip.rect.right - 2f * dp, chip.rect.bottom);
             c.drawText(chip.displayLabel, chip.rect.centerX(), chip.rect.centerY() + chip.baselineOffset, pText);
             c.restore();
+            if (sgMotion) { // ── A3: motion ──
+                c.restore();
+                motion.drawVeil(c, chip.rect, theme.toolbarBg, motion.suggestionVeilAlpha(i));
+            }
         }
     }
 
@@ -2375,13 +3075,24 @@ public final class RedlineKeyboardView extends ViewGroup {
             }
         }
 
-        // Caps lock plasma bar
+        // Action key machined top specular edge & neon presence
+        if (isAction && !isPressed && keyFace.width() > 14f * dp) {
+            float ins = Math.min(keyFace.width() * 0.22f, 8f * dp);
+            pFill.setColor(RedlineTheme.withAlpha(0xFFFFFFFF, theme.isLight ? 90 : 72));
+            c.drawRect(keyFace.left + ins, keyFace.top + 0.8f * dp,
+                    keyFace.right - ins, keyFace.top + 2.0f * dp, pFill);
+        }
+
+        // Caps lock dual-segment plasma bar
         if (isCapsLock) {
             pFill.setColor(theme.accentSecondary);
             float bw = keyFace.width() * 0.46f;
             float cx = keyFace.centerX();
             c.drawRect(cx - bw / 2f, keyFace.bottom - 5.5f * dp,
                     cx + bw / 2f, keyFace.bottom - 3.5f * dp, pFill);
+            pFill.setColor(theme.neonCore);
+            c.drawRect(cx - bw * 0.22f, keyFace.bottom - 5.5f * dp,
+                    cx + bw * 0.22f, keyFace.bottom - 3.5f * dp, pFill);
         }
 
         // Label text (zero String allocations, pre-baked metrics!)
@@ -2407,7 +3118,16 @@ public final class RedlineKeyboardView extends ViewGroup {
                 display = "ALT ACTIVE";
                 dynamicLabel = true;
             } else {
-                display = "SPACE";
+                int effScr = effectiveScript();
+                if (effScr == KeyboardLayouts.SCRIPT_ENOCHIAN) {
+                    display = "ENOCHIAN";
+                    dynamicLabel = true;
+                } else if (effScr == KeyboardLayouts.SCRIPT_RLYEH) {
+                    display = "R'LYEHIAN";
+                    dynamicLabel = true;
+                } else {
+                    display = "SPACE";
+                }
             }
         } else if (key.isLetter() && isEffectiveShift) {
             display = key.upperLabel;
@@ -2691,11 +3411,13 @@ public final class RedlineKeyboardView extends ViewGroup {
     /** Spring-eased floating key preview with safe top-row clamp (never collides with toolbar). */
     private boolean drawKeyPreview(Canvas c, KeySpec key, long now) {
         boolean animOn = animatorsEnabled();
-        float prog = animOn ? Math.max(0f, Math.min(1f, (now - pressedKeyDownMs) / 75f)) : 1f;
+        float prog = animOn ? Math.max(0f, Math.min(1f, (now - pressedKeyDownMs) / 85f)) : 1f;
         float inv = 1f - prog;
+        // Subtle spring overshoot curve (bounded cleanly to <= 1.045x peak)
         float ease = 1f - inv * inv * inv;
-        float scale = 0.86f + 0.14f * ease;
-        float lift = (1f - ease) * 5f * dp;
+        float overshoot = (prog < 1f) ? (1.7f * prog * inv * inv) : 0f;
+        float scale = 0.84f + 0.16f * ease + 0.09f * overshoot;
+        float lift = (1f - ease) * 5.5f * dp;
 
         boolean effectiveShift = (keyDownShifted || shiftState != SHIFT_OFF || chordShiftPointerId != -1);
         String text = (swipeUpTriggered && key.altText != null)
@@ -2705,7 +3427,11 @@ public final class RedlineKeyboardView extends ViewGroup {
         if (text.length() > 2) {
             pw = Math.max(pw, 58f * dp);
         }
-        float ph = 52f * dp;
+        // Enochian / R'lyehian glyphs: show the letter's name under it (Font Chamber style)
+        String letterName = (!swipeUpTriggered && !text.isEmpty())
+                ? KeyboardLayouts.scriptLetterName(text.codePointAt(0)) : null;
+        if (letterName != null) pw = Math.max(pw, 64f * dp);
+        float ph = (letterName != null ? 62f : 52f) * dp;
         float cx = key.drawRect.centerX();
         float minL = toolbarRect.left + 4f * dp;
         float maxL = Math.max(minL, toolbarRect.right - pw - 4f * dp);
@@ -2727,7 +3453,12 @@ public final class RedlineKeyboardView extends ViewGroup {
         int rim = swipeUpTriggered ? theme.accentSecondary : theme.accentPrimary;
 
         c.save();
-        if (prog < 1f) {
+        if (motion.previewSpring && animOn) { // ── A3: motion ── spring pop-in (k=900, c=42)
+            long elapsed = now - pressedKeyDownMs;
+            float ps = motion.previewScale(elapsed);
+            prog = motion.previewSettled(elapsed) ? 1f : 0f;
+            if (prog < 1f) c.scale(ps, ps, previewRect.centerX(), previewRect.bottom);
+        } else if (prog < 1f) {
             c.scale(scale, scale, previewRect.centerX(), previewRect.bottom);
         }
 
@@ -2741,9 +3472,19 @@ public final class RedlineKeyboardView extends ViewGroup {
         drawNeonOutline(c, previewRect, rad, rim, 1.0f);
         pFill.setColor(theme.popupBg);
         c.drawRoundRect(previewRect, rad, rad, pFill);
+        // Subtle top glass meniscus highlight inside preview capsule
+        float specIns = Math.min(previewRect.width() * 0.2f, 8f * dp);
+        pFill.setColor(RedlineTheme.withAlpha(theme.isLight ? 0xFFFFFFFF : theme.neonCore, theme.isLight ? 95 : 44)); // A1: theme-tinted gloss
+        c.drawRect(previewRect.left + specIns, previewRect.top + 1.4f * dp,
+                previewRect.right - specIns, previewRect.top + 2.8f * dp, pFill);
         pStroke.setColor(rim);
         pStroke.setStrokeWidth(1.8f * dp);
         c.drawRoundRect(previewRect, rad, rad, pStroke);
+        // Precision inner bottom laser accent bar
+        float barW = previewRect.width() * 0.36f;
+        pFill.setColor(RedlineTheme.withAlpha(rim, 185));
+        c.drawRect(previewRect.centerX() - barW * 0.5f, previewRect.bottom - 2.6f * dp,
+                previewRect.centerX() + barW * 0.5f, previewRect.bottom - 1.2f * dp, pFill);
 
         pText.setColor(swipeUpTriggered ? theme.accentSecondary : theme.primaryText);
         float baseSz = (text.length() > 2 ? 15f : 26f) * dp * Math.min(1.15f, fontScale);
@@ -2751,9 +3492,27 @@ public final class RedlineKeyboardView extends ViewGroup {
         pText.setTypeface(faceFor(text, keyTypeface));
         c.save();
         c.clipRect(previewRect.left + 3f * dp, previewRect.top, previewRect.right - 3f * dp, previewRect.bottom);
-        drawFittedLabel(c, text, previewRect, pText);
+        if (letterName != null) {
+            float fullBottom = previewRect.bottom;
+            float nameH = Math.min(16f * dp, previewRect.height() * 0.32f);
+            previewRect.bottom = fullBottom - nameH;
+            drawFittedLabel(c, text, previewRect, pText);
+            previewRect.bottom = fullBottom;
+            Paint.Align prevAlign = pSmall.getTextAlign();
+            Typeface prevFace = pSmall.getTypeface();
+            pSmall.setColor(theme.accentPrimary);
+            pSmall.setTypeface(keyTypeface);
+            pSmall.setTextAlign(Paint.Align.CENTER);
+            pSmall.setTextSize(Math.min(10f * dp, nameH * 0.8f));
+            c.drawText(letterName, previewRect.centerX(), fullBottom - nameH * 0.3f, pSmall);
+            pSmall.setTextAlign(prevAlign);
+            pSmall.setTypeface(prevFace);
+        } else {
+            drawFittedLabel(c, text, previewRect, pText);
+        }
         c.restore();
         c.restore();
+        motion.notePreview(previewRect, rad, text, rim, pText.getTypeface(), pText.getTextSize()); // ── A3: motion ──
 
         return animOn && prog < 1f;
     }
@@ -2802,6 +3561,11 @@ public final class RedlineKeyboardView extends ViewGroup {
         drawNeonOutline(c, popupStripRect, rad, theme.accentPrimary, 0.9f);
         pFill.setColor(theme.popupBg);
         c.drawRoundRect(popupStripRect, rad, rad, pFill);
+        // Specular glass top edge
+        float stripSpec = Math.min(popupStripRect.width() * 0.12f, 10f * dp);
+        pFill.setColor(RedlineTheme.withAlpha(theme.isLight ? 0xFFFFFFFF : theme.neonCore, theme.isLight ? 90 : 38)); // A1: theme-tinted gloss
+        c.drawRect(popupStripRect.left + stripSpec, popupStripRect.top + 1.2f * dp,
+                popupStripRect.right - stripSpec, popupStripRect.top + 2.4f * dp, pFill);
         pStroke.setColor(theme.accentPrimary);
         pStroke.setStrokeWidth(1.6f * dp);
         c.drawRoundRect(popupStripRect, rad, rad, pStroke);
@@ -2815,6 +3579,10 @@ public final class RedlineKeyboardView extends ViewGroup {
             if (sel) {
                 pFill.setColor(theme.accentPrimary);
                 c.drawRoundRect(popupCellRect, 5f * dp, 5f * dp, pFill);
+                pFill.setColor(theme.neonCore);
+                float pipW = Math.min(popupCellRect.width() * 0.42f, 12f * dp);
+                c.drawRect(popupCellRect.centerX() - pipW * 0.5f, popupCellRect.bottom - 2.2f * dp,
+                        popupCellRect.centerX() + pipW * 0.5f, popupCellRect.bottom - 0.8f * dp, pFill);
             }
             String itemText = cachedPopupLabels[i];
             pText.setColor(sel ? popupSelTextColor : theme.primaryText);
@@ -2836,111 +3604,414 @@ public final class RedlineKeyboardView extends ViewGroup {
         return raw;
     }
 
-    private final RedlineArcadeGame.Host arcadeHost = new RedlineArcadeGame.Host() {
-        @Override
-        public void onArcadeExit() {
-            panelMode = PanelMode.NONE;
-            layoutToolbar(getWidth());
-            markDeckDirty();
-            invalidate();
-        }
-        @Override
-        public void onArcadeHaptic(boolean light) {
-            if (listener != null) listener.onHaptic(light);
-        }
-        @Override
-        public RedlineSoundEngine getSoundEngine() {
-            return soundEngine;
-        }
-    };
-
-    private void drawUltronMenu(Canvas c) {
+    private void drawUltronMenu(Canvas c, long now) {
         pFill.setColor(theme.deckBg);
         c.drawRect(keyAreaRect, pFill);
+        deckFx.drawBackdrop(c, keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, keyAreaRect.bottom,
+                theme, neonFactor, now);
 
         if (ultronTabRects[0].isEmpty()) return;
 
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < ultronTabRects.length; i++) {
             boolean active = (i == ultronMenuTab);
-            setCutCorners(ultronTabRects[i], 4f * dp);
+            RectF tr = ultronTabRects[i];
+            setCutCorners(tr, 6f * dp);
             int tabBg = active ? theme.keyPressedBg : theme.keyBg;
             pFill.setColor(tabBg);
             c.drawPath(keyOutline, pFill);
-            pStroke.setColor(active ? theme.accentPrimary : theme.keyBorder);
-            pStroke.setStrokeWidth((active ? 1.5f : 0.9f) * dp);
+            if (active) {
+                // Glowing slab + hot underline laser
+                pFill.setColor(RedlineTheme.withAlpha(theme.accentPrimary, 34));
+                c.drawPath(keyOutline, pFill);
+                drawNeonPathOutline(c, keyOutline, theme.accentPrimary, 0.9f);
+            }
+            pStroke.setColor(active ? theme.accentPrimary : RedlineTheme.withAlpha(theme.accentPrimary, 70));
+            pStroke.setStrokeWidth((active ? 1.6f : 1f) * dp);
             c.drawPath(keyOutline, pStroke);
+            if (active) {
+                pFill.setColor(theme.accentPrimary);
+                c.drawRect(tr.left + 8f * dp, tr.bottom - 3f * dp, tr.right - 10f * dp, tr.bottom - 1f * dp, pFill);
+                pFill.setColor(theme.neonCore);
+                c.drawRect(tr.left + 14f * dp, tr.bottom - 2.4f * dp, tr.right - 16f * dp, tr.bottom - 1.6f * dp, pFill);
+            }
 
             pText.setTextAlign(Paint.Align.CENTER);
-            pText.setTypeface(Typeface.MONOSPACE);
-            pText.setColor(RedlineTheme.ensureContrast(active ? theme.accentPrimary : theme.primaryText, tabBg, 4.5));
-            pText.setTextSize(10.5f * dp);
-            drawFittedLabel(c, ULTRON_TAB_LABELS[i], ultronTabRects[i], pText);
+            pText.setTypeface(ULTRON_MONO_BOLD);
+            pText.setColor(RedlineTheme.ensureContrast(active ? theme.primaryText : theme.hintText, tabBg, 4.5));
+            pText.setTextSize(11.5f * dp);
+            drawFittedLabel(c, ULTRON_TAB_TITLES[i], tr, pText);
         }
 
         if (ultronMenuTab == 0) {
-            drawUltronCard(c, ultronMenuRects[0], "FIREWALL",
-                    "Launch pixel shooter", theme.accentPrimary, true);
-            drawUltronCard(c, ultronMenuRects[1],
-                    ultronHyperMode ? "HYPER MODE" : "STANDARD MODE",
-                    "Tap to switch", theme.accentSecondary, false);
-            drawUltronCard(c, ultronMenuRects[2], "INCOGNITO",
-                    incognito ? "On" : "Off", incognito ? theme.accentSecondary : theme.primaryText, false);
-            drawUltronCard(c, ultronMenuRects[3], "BACK TO KEYS",
-                    "", theme.primaryText, false);
+            for (int i = 0; i < AxiomEngine.COUNT_COMMANDS; i++) {
+                drawUltronCard(c, ultronMenuRects[i], AXIOM_ICONS[i], AXIOM_NAMES[i], AXIOM_SUBS[i],
+                        i == AxiomEngine.FORGE ? theme.accentPrimary : ULTRON_TOOL_ACCENTS[i % 5], false,
+                        i == AxiomEngine.FORGE);
+            }
         } else if (ultronMenuTab == 1) {
             for (int i = 0; i < 6; i++) {
                 String sub = (i == 4 && devBarVisible) ? ULTRON_DEV_ON_SUB : ULTRON_TOOL_SUBS[i];
-                drawUltronCard(c, ultronMenuRects[i], ULTRON_TOOL_TITLES[i], sub, ULTRON_TOOL_ACCENTS[i], false);
+                drawUltronCard(c, ultronMenuRects[i], ULTRON_TOOL_ICONS[i], ULTRON_TOOL_NAMES[i], sub,
+                        ULTRON_TOOL_ACCENTS[i], false, i == 4 && devBarVisible);
             }
-        } else {
+        } else if (ultronMenuTab == 2) {
             String sndLabel = (soundEngine != null) ? soundEngine.getProfileLabel() : "SITH";
-            if (!sndLabel.equals(cachedSoundProfileLabel)) {
-                cachedSoundProfileLabel = sndLabel;
-                cachedSoundCardTitle = "🔊 SOUND: " + sndLabel;
+            if (!sndLabel.equals(cachedSoundName)) {
+                cachedSoundName = sndLabel;
+                cachedSoundName2 = "SOUND: " + sndLabel;
             }
-            drawUltronCard(c, ultronMenuRects[0], cachedSoundCardTitle, ULTRON_FX_SUBS[0], ULTRON_FX_ACCENTS[0], false);
-            drawUltronCard(c, ultronMenuRects[1], swipeTypingEnabled ? ULTRON_SWIPE_ON : ULTRON_SWIPE_OFF,
-                    ULTRON_FX_SUBS[1], ULTRON_FX_ACCENTS[1], false);
-            drawUltronCard(c, ultronMenuRects[2], ULTRON_HAPTICS_TITLE, ULTRON_FX_SUBS[2], ULTRON_FX_ACCENTS[2], false);
-            drawUltronCard(c, ultronMenuRects[3], ULTRON_BACK_TITLE, ULTRON_FX_SUBS[3], ULTRON_FX_ACCENTS[3], false);
+            drawUltronCard(c, ultronMenuRects[0], ULTRON_FX_ICONS[0], cachedSoundName2, ULTRON_FX_SUBS[0],
+                    ULTRON_FX_ACCENTS[0], false, !"Mute".equalsIgnoreCase(sndLabel));
+            drawUltronCard(c, ultronMenuRects[1], ULTRON_FX_ICONS[1], swipeTypingEnabled ? "SWIPE: ON" : "SWIPE: OFF",
+                    ULTRON_FX_SUBS[1], ULTRON_FX_ACCENTS[1], false, swipeTypingEnabled);
+            drawUltronCard(c, ultronMenuRects[2], ULTRON_FX_ICONS[2], "HAPTICS", ULTRON_FX_SUBS[2],
+                    ULTRON_FX_ACCENTS[2], false, false);
+            drawUltronCard(c, ultronMenuRects[3], ULTRON_FX_ICONS[3], "BACK TO KEYS", ULTRON_FX_SUBS[3],
+                    ULTRON_FX_ACCENTS[3], false, false);
+        } else {
+            drawTunePanel(c);
+        }
+
+        // Press flash: a short accent bloom over whatever was just tapped
+        if (ultronFlashAt > 0L && !ultronFlashRect.isEmpty()) {
+            float f = (now - ultronFlashAt) / 240f;
+            if (f >= 1f || !animatorsEnabled()) {
+                ultronFlashAt = 0L;
+            } else {
+                float a = (1f - f) * (1f - f);
+                setCutCorners(ultronFlashRect, 6f * dp);
+                pFill.setColor(RedlineTheme.withAlpha(theme.neonCore, Math.round(70 * a)));
+                c.drawPath(keyOutline, pFill);
+                pStroke.setColor(RedlineTheme.withAlpha(theme.neonCore, Math.round(230 * a)));
+                pStroke.setStrokeWidth(2f * dp);
+                c.drawPath(keyOutline, pStroke);
+                postInvalidateOnAnimation();
+            }
         }
     }
 
     private void drawUltronCard(Canvas c, RectF rect, String title, String sub, int rawAccent, boolean hero) {
+        drawUltronCard(c, rect, null, title, sub, rawAccent, hero, hero);
+    }
+
+    /**
+     * Bold ULTRON card: chamfered slab, accent hairline, icon medallion, left-aligned caps title + sub.
+     * Active cards glow and get a filled medallion; hero cards get reticles and a launch pill.
+     */
+    private void drawUltronCard(Canvas c, RectF rect, String icon, String title, String sub, int rawAccent,
+                                boolean hero, boolean active) {
         if (rect.isEmpty()) return;
-        int cardBg = hero ? theme.keyPressedBg : theme.keyBg;
+        int cardBg = (hero || active) ? theme.keyPressedBg : theme.keyBg;
         int accent = RedlineTheme.ensureContrast(rawAccent, cardBg, 4.5);
 
-        setCutCorners(rect, (hero ? 9f : 5f) * dp);
+        setCutCorners(rect, (hero ? 10f : 6f) * dp);
         pFill.setColor(cardBg);
         c.drawPath(keyOutline, pFill);
-        pStroke.setColor(hero ? accent : theme.keyBorder);
-        pStroke.setStrokeWidth((hero ? 1.6f : 1.0f) * dp);
-        c.drawPath(keyOutline, pStroke);
+        // Accent wash + top sheen
+        pFill.setColor(RedlineTheme.withAlpha(accent, active ? 30 : 12));
+        c.drawPath(keyOutline, pFill);
+        pFill.setColor(RedlineTheme.withAlpha(0xFFFFFFFF, theme.isLight ? 70 : (hero ? 30 : 18)));
+        c.drawRect(rect.left + 2f * dp, rect.top + 1f * dp,
+                rect.right - (hero ? 12f : 8f) * dp, rect.top + 2.2f * dp, pFill);
 
-        pText.setTextAlign(Paint.Align.CENTER);
-        pText.setTypeface(Typeface.MONOSPACE);
-        pText.setColor(accent);
-        pText.setTextSize(Math.min((hero ? 20f : 11.5f) * dp, rect.height() * 0.55f));
-        boolean showSub = !sub.isEmpty() && rect.height() >= 28f * dp;
-        tmpRect.set(rect);
-        tmpRect.inset(6f * dp, 0f);
-        if (showSub) tmpRect.bottom = rect.centerY() + 3f * dp;
-        drawFittedLabel(c, title, tmpRect, pText);
+        if ((hero || active) && neonFactor > 0.1f) {
+            drawNeonPathOutline(c, keyOutline, accent, hero ? 0.85f : 0.7f);
+        }
+        pStroke.setColor((hero || active) ? accent : RedlineTheme.withAlpha(accent, 110));
+        pStroke.setStrokeWidth(((hero || active) ? 1.6f : 1.1f) * dp);
+        c.drawPath(keyOutline, pStroke);
+        // Hot accent tick top-left
+        pFill.setColor(accent);
+        c.drawRect(rect.left, rect.top, rect.left + Math.min(rect.width() * 0.3f, (hero ? 48f : 22f) * dp),
+                rect.top + 2f * dp, pFill);
+
+        if (hero && rect.height() >= 34f * dp) {
+            deckFx.drawCornerReticles(c, rect.left + 4f * dp, rect.top + 4f * dp,
+                    rect.right - 9f * dp, rect.bottom - 4f * dp,
+                    RedlineTheme.withAlpha(accent, 145), 6f * dp);
+        }
+
+        // Compact vertical layout for narrow cards (e.g. 4-column AXIOM command tiles)
+        if (!hero && rect.width() < 124f * dp) {
+            float cPad = 5f * dp;
+            float avail = Math.max(10f * dp, rect.width() - cPad * 2f);
+            float cx = rect.centerX();
+            boolean showSub = sub != null && !sub.isEmpty() && rect.height() >= 42f * dp;
+            if (icon != null && rect.height() >= 34f * dp) {
+                pText.setTextAlign(Paint.Align.CENTER);
+                pText.setTypeface(ULTRON_MONO_BOLD);
+                pText.setColor(accent);
+                float isz = Math.min(13.5f * dp, rect.height() * 0.25f);
+                pText.setTextSize(isz);
+                float iconY = rect.top + rect.height() * (showSub ? 0.26f : 0.34f) - (pText.descent() + pText.ascent()) * 0.5f;
+                c.drawText(icon, cx, iconY, pText);
+            }
+            pText.setTextAlign(Paint.Align.CENTER);
+            pText.setTypeface(ULTRON_MONO_BOLD);
+            pText.setColor(RedlineTheme.ensureContrast(active ? accent : theme.primaryText, cardBg, 4.5));
+            float ts = Math.min(11.5f * dp, rect.height() * 0.25f);
+            pText.setTextSize(ts);
+            float mw = pText.measureText(title);
+            if (mw > avail) pText.setTextSize(ts * avail / mw);
+            float titleY = rect.top + rect.height() * (showSub ? 0.56f : 0.68f) - (pText.descent() + pText.ascent()) * 0.5f;
+            c.drawText(title, cx, titleY, pText);
+            if (showSub) {
+                pSmall.setTextAlign(Paint.Align.CENTER);
+                pSmall.setColor(RedlineTheme.ensureContrast(theme.hintText, cardBg, 4.5));
+                float ss = Math.min(8.5f * dp, rect.height() * 0.17f);
+                pSmall.setTextSize(ss);
+                float sw = pSmall.measureText(sub);
+                if (sw > avail) pSmall.setTextSize(ss * avail / sw);
+                float subY = rect.top + rect.height() * 0.82f - (pSmall.descent() + pSmall.ascent()) * 0.5f;
+                c.drawText(sub, cx, subY, pSmall);
+                pSmall.setTextSize(ss);
+            }
+            return;
+        }
+
+        float padX = (hero ? 14f : 8f) * dp;
+        float textLeft = rect.left + padX;
+        float textRight = rect.right - padX;
+
+        // Icon medallion
+        if (icon != null && rect.height() >= 26f * dp && rect.width() >= 124f * dp) {
+            float mr = Math.min(rect.height() * (hero ? 0.24f : 0.3f), (hero ? 22f : 14f) * dp);
+            float mcx = rect.left + padX + mr;
+            float mcy = rect.centerY();
+            pFill.setColor(active ? accent : RedlineTheme.withAlpha(accent, 40));
+            c.drawCircle(mcx, mcy, mr, pFill);
+            pStroke.setColor(accent);
+            pStroke.setStrokeWidth(1.3f * dp);
+            c.drawCircle(mcx, mcy, mr, pStroke);
+            pText.setTextAlign(Paint.Align.CENTER);
+            pText.setTypeface(ULTRON_MONO_BOLD);
+            pText.setColor(active ? RedlineTheme.ensureContrast(cardBg, accent, 4.5) : accent);
+            pText.setTextSize(mr * (icon.length() > 1 && icon.charAt(1) != '︎' ? 0.8f : 1.05f));
+            c.drawText(icon, mcx, mcy - (pText.descent() + pText.ascent()) * 0.5f, pText);
+            textLeft = mcx + mr + (hero ? 12f : 8f) * dp;
+        }
+
+        // Launch pill on hero cards
+        if (hero && rect.width() >= 220f * dp && rect.height() >= 48f * dp) {
+            float pw = 72f * dp, ph = 26f * dp;
+            tmpRect.set(rect.right - padX - pw, rect.centerY() - ph / 2f, rect.right - padX, rect.centerY() + ph / 2f);
+            pFill.setColor(accent);
+            c.drawRoundRect(tmpRect, ph / 2f, ph / 2f, pFill);
+            pSmall.setTextAlign(Paint.Align.CENTER);
+            pSmall.setColor(RedlineTheme.ensureContrast(theme.actionKeyText, accent, 4.5));
+            pSmall.setTextSize(11f * dp);
+            drawCenteredText(c, "▶ PLAY", tmpRect, pSmall);
+            textRight = tmpRect.left - 10f * dp;
+        }
+
+        float avail = Math.max(10f * dp, textRight - textLeft);
+        boolean showSub = sub != null && !sub.isEmpty() && rect.height() >= 30f * dp;
+        pText.setTextAlign(Paint.Align.LEFT);
+        pText.setTypeface(ULTRON_MONO_BOLD);
+        pText.setColor(RedlineTheme.ensureContrast(active || hero ? accent : theme.primaryText, cardBg, 4.5));
+        float ts = Math.min((hero ? 20f : 12.5f) * dp, rect.height() * 0.42f);
+        pText.setTextSize(ts);
+        float mw = pText.measureText(title);
+        if (mw > avail) pText.setTextSize(ts * avail / mw);
+        float titleY = showSub ? rect.centerY() - 2f * dp : rect.centerY() - (pText.descent() + pText.ascent()) * 0.5f;
+        c.drawText(title, textLeft, titleY, pText);
 
         if (showSub) {
-            tmpRect.top = rect.centerY() + dp;
-            tmpRect.bottom = rect.bottom;
+            pSmall.setTextAlign(Paint.Align.LEFT);
+            pSmall.setColor(RedlineTheme.ensureContrast(theme.hintText, cardBg, 4.5));
+            float ss = (hero ? 10.5f : 9.5f) * dp;
+            pSmall.setTextSize(ss);
+            float sw = pSmall.measureText(sub);
+            if (sw > avail) pSmall.setTextSize(ss * avail / sw);
+            c.drawText(sub, textLeft, rect.centerY() + 2f * dp - pSmall.ascent(), pSmall);
+            pSmall.setTextSize(ss);
+        }
+        pText.setTextAlign(Paint.Align.CENTER);
+        pSmall.setTextAlign(Paint.Align.CENTER);
+    }
+
+    /** TUNE tab: quick theme swatches, key height stepper, animation toggles, full-settings shortcut. */
+    private void drawTunePanel(Canvas c) {
+        RedlineTheme[] all = RedlineTheme.ALL;
+        int themes = Math.min(TUNE_MAX_THEMES, all.length);
+        for (int i = 0; i < themes; i++) {
+            RectF r = tuneThemeRects[i];
+            if (r.isEmpty()) continue;
+            RedlineTheme th = all[i];
+            boolean on = th.id.equals(theme.id);
+            setCutCorners(r, 5f * dp);
+            pFill.setColor(th.deckBg);
+            c.drawPath(keyOutline, pFill);
+            // mini key + accent bar preview
+            float inset = Math.min(r.width(), r.height()) * 0.2f;
+            tmpRect.set(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset * 1.6f);
+            pFill.setColor(th.keyBg);
+            c.drawRoundRect(tmpRect, 3f * dp, 3f * dp, pFill);
+            pFill.setColor(th.accentPrimary);
+            c.drawRect(r.left + inset, r.bottom - inset * 1.2f, r.right - inset, r.bottom - inset * 0.7f, pFill);
+            pFill.setColor(th.accentSecondary);
+            c.drawCircle(tmpRect.centerX(), tmpRect.centerY(), Math.min(tmpRect.width(), tmpRect.height()) * 0.18f, pFill);
+            if (on) drawNeonPathOutline(c, keyOutline, theme.accentPrimary, 1f);
+            pStroke.setColor(on ? theme.accentPrimary : th.keyBorder);
+            pStroke.setStrokeWidth((on ? 2f : 1f) * dp);
+            c.drawPath(keyOutline, pStroke);
+        }
+
+        int pct = prefsRef != null ? Math.max(32, Math.min(72, prefsRef.getKeyHeightDp())) : 46;
+        drawTuneButton(c, tuneMinusRect, "−", false);
+        drawTuneButton(c, tunePlusRect, "+", false);
+        if (!tuneValueRect.isEmpty()) {
+            setCutCorners(tuneValueRect, 5f * dp);
+            pFill.setColor(theme.keyBg);
+            c.drawPath(keyOutline, pFill);
+            pStroke.setColor(RedlineTheme.withAlpha(theme.accentPrimary, 110));
+            pStroke.setStrokeWidth(dp);
+            c.drawPath(keyOutline, pStroke);
+            // fill gauge
+            float f = (pct - 32) / 40f;
+            pFill.setColor(RedlineTheme.withAlpha(theme.accentPrimary, 60));
+            c.drawRect(tuneValueRect.left + 2f * dp, tuneValueRect.bottom - 4f * dp,
+                    tuneValueRect.left + 2f * dp + (tuneValueRect.width() - 4f * dp) * f, tuneValueRect.bottom - 2f * dp, pFill);
             pSmall.setTextAlign(Paint.Align.CENTER);
-            pSmall.setColor(RedlineTheme.ensureContrast(theme.primaryText, cardBg, 4.5));
-            pSmall.setTextSize((hero ? 11f : 9.5f) * dp);
-            drawFittedLabel(c, sub, tmpRect, pSmall);
+            pSmall.setColor(RedlineTheme.ensureContrast(theme.hintText, theme.keyBg, 4.5));
+            pSmall.setTextSize(8.5f * dp);
+            c.drawText("KEY HEIGHT", tuneValueRect.centerX(), tuneValueRect.top + 11f * dp, pSmall);
+            pText.setTextAlign(Paint.Align.CENTER);
+            pText.setTypeface(ULTRON_MONO_BOLD);
+            pText.setColor(RedlineTheme.ensureContrast(theme.primaryText, theme.keyBg, 4.5));
+            pText.setTextSize(Math.min(15f * dp, tuneValueRect.height() * 0.4f));
+            c.drawText(TUNE_HEIGHT_LABELS[pct - 32], tuneValueRect.centerX(),
+                    tuneValueRect.centerY() + 4f * dp - (pText.descent() + pText.ascent()) * 0.5f, pText);
+        }
+        drawTuneButton(c, tuneSettingsRect, "⚙︎ ALL SETTINGS", true);
+
+        for (int i = 0; i < 4; i++) {
+            boolean on = false;
+            if (prefsRef != null) {
+                switch (i) {
+                    case 0: on = prefsRef.isDeckReactiveFx(); break;
+                    case 1: on = prefsRef.isSkinSweep(); break;
+                    case 2: on = prefsRef.isCadenceRailEnabled(); break;
+                    default: on = prefsRef.isKeyPopupEnabled(); break;
+                }
+            }
+            drawTuneToggle(c, tuneToggleRects[i], TUNE_TOGGLE_LABELS[i], on);
+        }
+    }
+
+    private void drawTuneButton(Canvas c, RectF r, String label, boolean primary) {
+        if (r.isEmpty()) return;
+        setCutCorners(r, 5f * dp);
+        int bg = primary ? theme.keyPressedBg : theme.specialKeyBg;
+        pFill.setColor(bg);
+        c.drawPath(keyOutline, pFill);
+        if (primary) drawNeonPathOutline(c, keyOutline, theme.accentPrimary, 0.6f);
+        pStroke.setColor(primary ? theme.accentPrimary : RedlineTheme.withAlpha(theme.accentPrimary, 110));
+        pStroke.setStrokeWidth((primary ? 1.4f : 1f) * dp);
+        c.drawPath(keyOutline, pStroke);
+        pText.setTextAlign(Paint.Align.CENTER);
+        pText.setTypeface(ULTRON_MONO_BOLD);
+        pText.setColor(RedlineTheme.ensureContrast(primary ? theme.accentPrimary : theme.primaryText, bg, 4.5));
+        pText.setTextSize(Math.min((primary ? 11f : 20f) * dp, r.height() * 0.5f));
+        drawFittedLabel(c, label, r, pText);
+    }
+
+    private void drawTuneToggle(Canvas c, RectF r, String label, boolean on) {
+        if (r.isEmpty()) return;
+        setCutCorners(r, 5f * dp);
+        int bg = on ? theme.keyPressedBg : theme.keyBg;
+        pFill.setColor(bg);
+        c.drawPath(keyOutline, pFill);
+        if (on) drawNeonPathOutline(c, keyOutline, theme.accentPrimary, 0.7f);
+        pStroke.setColor(on ? theme.accentPrimary : RedlineTheme.withAlpha(theme.accentPrimary, 80));
+        pStroke.setStrokeWidth((on ? 1.4f : 1f) * dp);
+        c.drawPath(keyOutline, pStroke);
+        // mini switch
+        float sh = Math.min(14f * dp, r.height() * 0.3f), swW = sh * 1.9f;
+        float sx = r.centerX() - swW / 2f, sy = r.top + r.height() * 0.3f - sh / 2f;
+        tmpRect.set(sx, sy, sx + swW, sy + sh);
+        pFill.setColor(on ? theme.accentPrimary : theme.keyBorder);
+        c.drawRoundRect(tmpRect, sh / 2f, sh / 2f, pFill);
+        pFill.setColor(on ? theme.neonCore : theme.hintText);
+        c.drawCircle(on ? tmpRect.right - sh / 2f : tmpRect.left + sh / 2f, tmpRect.centerY(), sh * 0.38f, pFill);
+        pSmall.setTextAlign(Paint.Align.CENTER);
+        pSmall.setColor(RedlineTheme.ensureContrast(on ? theme.primaryText : theme.hintText, bg, 4.5));
+        float ts = 9.5f * dp;
+        pSmall.setTextSize(ts);
+        float mw = pSmall.measureText(label);
+        float avail = r.width() - 6f * dp;
+        if (mw > avail) pSmall.setTextSize(ts * avail / mw);
+        c.drawText(label, r.centerX(), r.top + r.height() * 0.72f - (pSmall.descent() + pSmall.ascent()) * 0.5f, pSmall);
+        pSmall.setTextSize(ts);
+    }
+
+    /** Handles a tap on the TUNE tab. Returns true when consumed. */
+    private boolean handleTuneTouch(float x, float y) {
+        if (prefsRef == null) return false;
+        RedlineTheme[] all = RedlineTheme.ALL;
+        for (int i = 0; i < Math.min(TUNE_MAX_THEMES, all.length); i++) {
+            if (tuneThemeRects[i].contains(x, y)) {
+                flashUltron(tuneThemeRects[i]);
+                if (listener != null) listener.onHaptic(true);
+                prefsRef.setThemeId(all[i].id); // service listener re-themes the deck live
+                invalidate();
+                return true;
+            }
+        }
+        if (tuneMinusRect.contains(x, y) || tunePlusRect.contains(x, y)) {
+            boolean up = tunePlusRect.contains(x, y);
+            flashUltron(up ? tunePlusRect : tuneMinusRect);
+            int kh = Math.max(32, Math.min(72, prefsRef.getKeyHeightDp() + (up ? 2 : -2)));
+            if (listener != null) listener.onHaptic(true);
+            prefsRef.setKeyHeightDp(kh);
+            invalidate();
+            return true;
+        }
+        if (tuneSettingsRect.contains(x, y)) {
+            flashUltron(tuneSettingsRect);
+            if (listener != null) {
+                listener.onHaptic(true);
+                listener.onOpenSettings();
+            }
+            return true;
+        }
+        for (int i = 0; i < 4; i++) {
+            if (!tuneToggleRects[i].contains(x, y)) continue;
+            flashUltron(tuneToggleRects[i]);
+            if (listener != null) listener.onHaptic(true);
+            switch (i) {
+                case 0: prefsRef.setDeckReactiveFx(!prefsRef.isDeckReactiveFx()); break;
+                case 1: prefsRef.setSkinSweep(!prefsRef.isSkinSweep()); break;
+                case 2: prefsRef.setCadenceRailEnabled(!prefsRef.isCadenceRailEnabled()); break;
+                default: prefsRef.setKeyPopupEnabled(!prefsRef.isKeyPopupEnabled()); break;
+            }
+            if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_ENTER);
+            invalidate();
+            return true;
+        }
+        return false;
+    }
+
+    private void flashUltron(RectF r) {
+        ultronFlashRect.set(r);
+        ultronFlashAt = SystemClock.uptimeMillis();
+    }
+
+    /** Opens the ULTRON menu straight on the TUNE (quick customise) tab. */
+    private void openQuickTune() {
+        ultronMenuTab = ULTRON_TAB_TUNE;
+        if (panelMode == PanelMode.ULTRON_MENU) {
+            layoutUltronMenu();
+            invalidate();
+        } else {
+            openPanel(PanelMode.ULTRON_MENU);
         }
     }
 
     private void handleUltronMenuTouch(float x, float y) {
         for (int i = 0; i < ultronTabRects.length; i++) {
             if (!ultronTabRects[i].isEmpty() && ultronTabRects[i].contains(x, y)) {
+                flashUltron(ultronTabRects[i]);
                 ultronMenuTab = i;
                 layoutUltronMenu();
                 if (listener != null) listener.onHaptic(true);
@@ -2950,45 +4021,23 @@ public final class RedlineKeyboardView extends ViewGroup {
             }
         }
 
+        if (ultronMenuTab == ULTRON_TAB_TUNE) {
+            handleTuneTouch(x, y);
+            return;
+        }
+
         for (int i = 0; i < ultronMenuRects.length; i++) {
             if (!ultronMenuRects[i].isEmpty() && ultronMenuRects[i].contains(x, y)) {
+                flashUltron(ultronMenuRects[i]);
                 if (ultronMenuTab == 0) {
-                    if (listener != null) listener.onHaptic(true);
-                    switch (i) {
-                        case 0:
-                            panelMode = PanelMode.ARCADE;
-                            ensureArcadeGame().start(keyAreaRect.left, keyAreaRect.top,
-                                    keyAreaRect.right, keyAreaRect.bottom, ultronHyperMode);
-                            if (soundEngine != null) soundEngine.playPowerup();
-                            layoutToolbar(getWidth());
-                            markDeckDirty();
-                            invalidate();
-                            return;
-                        case 1: // Toggle Hyper mode
-                            ultronHyperMode = !ultronHyperMode;
-                            if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_ENTER);
-                            invalidate();
-                            return;
-                        case 2: { // Toggle Incognito Shield (syncs prefs + live UI state cleanly)
-                            boolean nextIncog = prefsRef != null ? !prefsRef.isIncognitoAlways() : !incognito;
-                            if (prefsRef != null) {
-                                prefsRef.setIncognitoAlways(nextIncog);
-                            }
-                            this.incognito = nextIncog;
-                            if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_ENTER);
-                            layoutToolbar(getWidth());
-                            markDeckDirty();
-                            invalidate();
-                            return;
-                        }
-                        case 3: // Back to Keys
-                        default:
-                            panelMode = PanelMode.NONE;
-                            layoutToolbar(getWidth());
-                            markDeckDirty();
-                            invalidate();
-                            return;
+                    if (i >= AxiomEngine.COUNT_COMMANDS) return;
+                    if (listener != null) {
+                        listener.onHaptic(true);
+                        listener.onAxiomCommand(i);
                     }
+                    if (soundEngine != null) soundEngine.playKey(KeySpec.CODE_ENTER);
+                    invalidate();
+                    return;
                 } else if (ultronMenuTab == 1) {
                     if (listener != null) listener.onHaptic(true);
                     switch (i) {
@@ -3015,12 +4064,9 @@ public final class RedlineKeyboardView extends ViewGroup {
                             markDeckDirty();
                             invalidate();
                             return;
-                        case 5: // Back to Keys
+                        case 5: // KEYSTUDIO editor
                         default:
-                            panelMode = PanelMode.NONE;
-                            layoutToolbar(getWidth());
-                            markDeckDirty();
-                            invalidate();
+                            startKeyStudio();
                             return;
                     }
                 } else {
@@ -3253,20 +4299,13 @@ public final class RedlineKeyboardView extends ViewGroup {
         float x = e.getX(idx);
         float y = e.getY(idx);
 
+        if (studioEdit) return handleStudioTouch(e, action, x, y); // KEYSTUDIO
+
         // Route touches cleanly when an inline panel is open (zero fall-through to keys underneath!)
         if (panelMode == PanelMode.EDITING) {
             if (action == MotionEvent.ACTION_DOWN && y <= toolbarRect.bottom) {
                 handleToolbarTap(x, y);
             }
-            return true;
-        }
-        if (panelMode == PanelMode.ARCADE) {
-            if (action == MotionEvent.ACTION_DOWN && y <= toolbarRect.bottom) {
-                handleToolbarTap(x, y);
-                return true;
-            }
-            ensureArcadeGame().onTouch(e, arcadeHost);
-            postInvalidateOnAnimation();
             return true;
         }
         if (panelMode == PanelMode.ULTRON_MENU) {
@@ -3355,6 +4394,10 @@ public final class RedlineKeyboardView extends ViewGroup {
                     }
                 }
 
+                if (action == MotionEvent.ACTION_DOWN && handleOneHandTap(x, y)) { // A2: one-hand handle
+                    return true;
+                }
+
                 int hitRow = -1;
                 int hitCol = -1;
                 KeySpec hit = null;
@@ -3366,10 +4409,15 @@ public final class RedlineKeyboardView extends ViewGroup {
                             break;
                         }
                     }
+                } else if (studioAny && y >= keyAreaRect.top) { // KEYSTUDIO: keys may have moved
+                    int p = studioHit(x, y, false);
+                    if (p >= 0) {
+                        hitRow = p >> 8;
+                        hitCol = p & 0xFF;
+                        hit = rows.get(hitRow).get(hitCol);
+                    }
                 } else if (keyRowCount > 0 && keyRowHeight > 0f && y >= keyAreaRect.top) {
-                    int r = (int) ((y - keyAreaRect.top) / keyRowHeight);
-                    if (r < 0) r = 0;
-                    if (r >= keyRowCount) r = keyRowCount - 1;
+                    int r = rowIndexAt(y); // A2: rows have individual heights
                     List<KeySpec> row = rows.get(r);
                     for (int i = 0; i < row.size(); i++) {
                         KeySpec k = row.get(i);
@@ -3420,6 +4468,13 @@ public final class RedlineKeyboardView extends ViewGroup {
                     }
 
                     if (listener != null) listener.onHaptic(true);
+                    if (animatorsEnabled() && !isDevBarKey(hit) && !hit.drawRect.isEmpty()) {
+                        int fxAccent = skin.accentColor != 0 ? skin.accentColor : theme.accentPrimary;
+                        boolean strongHit = (hit.code == KeySpec.CODE_ENTER || hit.code == KeySpec.CODE_SPACE);
+                        deckFx.onKeyImpact(hit.drawRect.centerX(), hit.drawRect.centerY(),
+                                fxAccent, theme.accentSecondary, neonFactor, now, strongHit);
+                        motion.onKeyDown(hit.drawRect, now, strongHit); // ── A3: motion ──
+                    }
 
                     cancelTimers();
                     long lpDelay;
@@ -3581,14 +4636,15 @@ public final class RedlineKeyboardView extends ViewGroup {
                                 && swipeTotalDist < approxKeyWidth * 1.30f
                                 && !swipeVisitedThirdLetter;
 
-                        float minGlideDist = Math.max(16f * dp, approxKeyWidth * 0.48f);
-                        float netThresh = approxKeyWidth * 0.54f;
+                        float minGlideDist = Math.max(14f * dp, approxKeyWidth * 0.42f);
+                        float netThresh = approxKeyWidth * 0.48f;
                         if (swipeTotalDist >= minGlideDist
                                 && !straightUpBand
                                 && (movedToAnotherLetter || netDistSq >= netThresh * netThresh
-                                    || absDx >= approxKeyWidth * 0.46f || dy >= approxKeyWidth * 0.50f)) {
+                                    || absDx >= approxKeyWidth * 0.42f || dy >= approxKeyWidth * 0.46f)) {
                             swipeGlideActive = true;
                             swipeUpTriggered = false;
+                            lastSwipePreviewMs = 0L;
                             cancelTimers();
                             postInvalidateOnAnimation();
                             return true;
@@ -3740,6 +4796,16 @@ public final class RedlineKeyboardView extends ViewGroup {
             swipeCount++;
             swipeTotalDist += dist;
             swipePathDirty = true;
+            if (swipeGlideActive && (swipeCount % 3 == 0) && animatorsEnabled()) {
+                deckFx.onSwipeSpark(px, py, theme.accentSecondary, neonFactor);
+            }
+            if (swipeGlideActive) {
+                motion.onSwipePoint(px, py, swipeT[0]); // ── A3: motion ──
+                if (listener != null && swipeCount >= 4 && (sampleTimeMs - lastSwipePreviewMs) >= 65L) {
+                    lastSwipePreviewMs = sampleTimeMs;
+                    listener.onSwipePreview(swipeX, swipeY, swipeCount, approxKeyWidth, swipeShiftSnapshot);
+                }
+            }
         }
     }
 
@@ -3788,6 +4854,7 @@ public final class RedlineKeyboardView extends ViewGroup {
                         if (chip.isQuickPaste && quickPastePreview != null) {
                             listener.onCommitText(quickPastePreview);
                         } else {
+                            motion.onWordCommitted(chip.displayLabel, chip.rect, chip.fittedTextSize, keyTypeface); // ── A3: motion ──
                             listener.onSuggestionPicked(chip.rawValue);
                         }
                     }
@@ -3822,6 +4889,15 @@ public final class RedlineKeyboardView extends ViewGroup {
                 markDeckDirty();
                 invalidate();
                 if (listener != null) listener.onVoiceToggle();
+                break;
+            case LINK:
+                if (listener != null) listener.onLinkGrab();
+                break;
+            case TUNE: openQuickTune(); break;
+            case STUDIO: startKeyStudio(); break;
+            case AXIOM:
+                ultronMenuTab = 0;
+                if (panelMode == PanelMode.ULTRON_MENU) { layoutUltronMenu(); invalidate(); } else openPanel(PanelMode.ULTRON_MENU);
                 break;
             case NONE: break;
         }
@@ -4021,10 +5097,12 @@ public final class RedlineKeyboardView extends ViewGroup {
                 if (k.bounds.contains(x, y)) return k;
             }
         }
+        if (studioAny && y >= keyAreaRect.top) { // KEYSTUDIO
+            int p = studioHit(x, y, false);
+            return p >= 0 ? rows.get(p >> 8).get(p & 0xFF) : null;
+        }
         if (keyRowCount > 0 && keyRowHeight > 0f && y >= keyAreaRect.top) {
-            int r = (int) ((y - keyAreaRect.top) / keyRowHeight);
-            if (r < 0) r = 0;
-            if (r >= keyRowCount) r = keyRowCount - 1;
+            int r = rowIndexAt(y); // A2: rows have individual heights
             List<KeySpec> row = rows.get(r);
             for (int i = 0; i < row.size(); i++) {
                 KeySpec k = row.get(i);
@@ -4103,7 +5181,7 @@ public final class RedlineKeyboardView extends ViewGroup {
     }
 
     private static boolean animatorsEnabled() {
-        return Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
+        return RedlineMotion.animationsAllowed(); // ── A3: motion ── master switch + system animator scale
     }
 
     private void addAfterglow(KeySpec k, int rowIdx, int colIdx, float startDisp) {
@@ -4172,6 +5250,9 @@ public final class RedlineKeyboardView extends ViewGroup {
             glowSpringDisp[i] = 0f;
             glowSpringVel[i] = 0f;
         }
+        deckFx.clearTransients();
+        motion.clear(); // ── A3: motion ──
+        removeCallbacks(ambientTick);
     }
 
     private void cancelTimers() {

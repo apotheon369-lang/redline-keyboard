@@ -24,11 +24,14 @@ import java.util.Set;
 /**
  * Redline v4.0.0 APEX Offline AI Autocorrect + Contextual Bigram + O(log N) Prefix Engine.
  *
- * - 18,000+ frequency-ranked curated dictionary with lock-free immutable DictSnapshot
+ * - 75,000-word frequency-ranked lexicon (res/raw/words.txt, built by docs/vocab/build_vocab.py)
+ *   with display casing (London, iPhone), lock-free immutable DictSnapshot
  *   (sorted 2-char radix prefix index, parallel length/rank/bitmask arrays, O(1) 1-char index)
  * - Sub-0.3ms Ukkonen banded proximity DP (|i-j| <= 3) with 26x26 live-geometry LUT,
  *   26-bit letter-presence bitmask pruning, reachable length bounds & 2-word missed-space split
- * - Unified smoothed contextual bigram model blending static + user bigrams with sentence reset
+ * - Unified smoothed contextual bigram model blending static + user bigrams with sentence reset;
+ *   bundled phrase table (res/raw/bigrams.txt: bigrams, trigrams, sentence starters) loaded off-thread
+ * - Blocklist (user words + built-in offensive filter) and PersonalModel seam for RedlineMemory
  * - Strict incognito isolation on all read & write paths + copy-on-write UserLearningSnapshot
  * - Atomic fsync persistence with debounced single-writer loop and zero startup races
  */
@@ -53,6 +56,184 @@ public final class WordEngine {
     public interface LoadListener {
         void onDictionaryLoaded(List<String> words);
     }
+
+    // ── A5: vocab ── seam for personal memory (A6 RedlineMemory), blocklist, context table
+    /**
+     * Pluggable personal-score provider (the "super memory"). WordEngine calls it on hot paths
+     * (every keystroke's suggestions, every swipe candidate that survives pruning), so
+     * implementations must be thread-safe, non-blocking, allocation-free and fast (~1 µs).
+     * All strings passed in are lowercase. WordEngine never calls it while learning is paused
+     * (incognito / password fields) and never surfaces a blocked word it returns.
+     */
+    public interface PersonalModel {
+        /**
+         * Personal affinity of {@code candidate} in [0, 1]; 0 = no opinion.
+         * {@code prevWord} is the previous word in the sentence, or null when there is no context
+         * (first word, or a plain completion request).
+         */
+        float boost(String prevWord, String candidate);
+
+        /**
+         * Up to {@code max} personal next-word picks for the context, best first, or null.
+         * {@code prev2} (the word before {@code prevWord}) may be null.
+         */
+        String[] predict(String prev2, String prevWord, int max);
+    }
+
+    /** Words above this rank are handed to the swipe decoder (its index costs ~450 bytes/word). */
+    public static final int SWIPE_LEXICON_CAP = 26000;
+    /** Valid-but-rare words past this rank may still be corrected to a very common near-key word. */
+    private static final int RARE_VALID_RANK = 50000;
+    private static final String BIGRAMS_RES = "bigrams";
+    private static final String BLOCKLIST_RES = "blocked_builtin";
+
+    private volatile PersonalModel personalModel = null;
+    // Immutable blocklist snapshots, swapped atomically (read lock-free on hot paths)
+    private volatile BlockList builtinBlock = BlockList.EMPTY;
+    private volatile BlockList userBlock = BlockList.EMPTY;
+    private volatile boolean builtinFilterOn = true;
+    // Next-word context table: "word" -> nexts, "w1 w2" -> nexts (trigram), "^" -> sentence starters
+    private volatile Map<String, String[]> ctxNext = STATIC_BIGRAMS;
+
+    /** Plugs in (or removes, with null) the personal-memory scorer. Safe to call from any thread. */
+    public void setPersonalModel(PersonalModel model) {
+        personalModel = model;
+    }
+
+    public PersonalModel getPersonalModel() {
+        return personalModel;
+    }
+
+    /**
+     * True when {@code word} must never be suggested, auto-corrected to, swiped or learned:
+     * it is on the user's blocklist, or on the built-in offensive list while that filter is on.
+     * Case-insensitive; cheap enough for per-candidate checks.
+     */
+    public boolean isBlocked(String word) {
+        if (word == null || word.isEmpty()) return false;
+        String low = word.toLowerCase(Locale.US);
+        if (userBlock.matches(low)) return true;
+        return builtinFilterOn && builtinBlock.matches(low);
+    }
+
+    /** Replaces the user's blocked words (lowercased; "stem*" blocks every word starting with stem). */
+    public void setUserBlockedWords(java.util.Collection<String> words) {
+        BlockList bl = BlockList.from(words);
+        userBlock = bl;
+        purgeBlockedFromLearning();
+    }
+
+    /** Built-in offensive/slur filter switch (default on). */
+    public void setBuiltinFilterEnabled(boolean on) {
+        builtinFilterOn = on;
+        if (on) purgeBlockedFromLearning();
+    }
+
+    public boolean isBuiltinFilterEnabled() {
+        return builtinFilterOn;
+    }
+
+    /** True if {@code word} is in the bundled lexicon (case-insensitive). */
+    public boolean isKnownWord(String word) {
+        if (word == null || word.isEmpty()) return false;
+        return dict.wordRank.containsKey(word.toLowerCase(Locale.US));
+    }
+
+    /** Frequency rank of {@code word} in the bundled lexicon (0 = most common), or -1 if unknown. */
+    public int getWordRank(String word) {
+        if (word == null || word.isEmpty()) return -1;
+        Integer r = dict.wordRank.get(word.toLowerCase(Locale.US));
+        return r != null ? r : -1;
+    }
+
+    /** Number of words in the loaded lexicon (0 until loadAsync finishes). */
+    public int getLexiconSize() {
+        return dict.words.size();
+    }
+
+    private float personalBoost(String normPrev, String candLower) {
+        PersonalModel pm = personalModel;
+        if (pm == null || learningPaused) return 0f;
+        try {
+            float b = pm.boost(normPrev, candLower);
+            if (!(b > 0f)) return 0f; // also rejects NaN
+            return b > 1f ? 1f : b;
+        } catch (Throwable ignored) {
+            return 0f;
+        }
+    }
+
+    private void purgeBlockedFromLearning() {
+        boolean changed = false;
+        synchronized (userDataLock) {
+            java.util.Iterator<String> it = userBoost.keySet().iterator();
+            while (it.hasNext()) {
+                if (isBlocked(it.next())) {
+                    it.remove();
+                    changed = true;
+                }
+            }
+            java.util.Iterator<Map.Entry<String, Map<String, Integer>>> bit = userBigrams.entrySet().iterator();
+            while (bit.hasNext()) {
+                Map.Entry<String, Map<String, Integer>> e = bit.next();
+                if (isBlocked(e.getKey())) {
+                    bit.remove();
+                    changed = true;
+                    continue;
+                }
+                java.util.Iterator<String> nit = e.getValue().keySet().iterator();
+                while (nit.hasNext()) {
+                    if (isBlocked(nit.next())) {
+                        nit.remove();
+                        changed = true;
+                    }
+                }
+                if (e.getValue().isEmpty()) bit.remove();
+            }
+            if (changed) userSnap = buildFullUserSnapshotLocked();
+        }
+        if (changed) scheduleSave(false);
+    }
+
+    /** Immutable exact-word set + prefix stems ("fag*"). */
+    private static final class BlockList {
+        static final BlockList EMPTY = new BlockList(Collections.<String>emptySet(), new String[0]);
+        final Set<String> exact;
+        final String[] stems;
+
+        BlockList(Set<String> exact, String[] stems) {
+            this.exact = exact;
+            this.stems = stems;
+        }
+
+        boolean matches(String low) {
+            if (exact.contains(low)) return true;
+            for (String s : stems) {
+                if (low.startsWith(s)) return true;
+            }
+            return false;
+        }
+
+        static BlockList from(java.util.Collection<String> words) {
+            if (words == null || words.isEmpty()) return EMPTY;
+            Set<String> ex = new HashSet<>();
+            List<String> st = new ArrayList<>();
+            for (String raw : words) {
+                if (raw == null) continue;
+                String w = raw.trim().toLowerCase(Locale.US);
+                if (w.isEmpty() || w.startsWith("#") || w.startsWith("[")) continue;
+                if (w.endsWith("*")) {
+                    String stem = w.substring(0, w.length() - 1).trim();
+                    if (stem.length() >= 2) st.add(stem);
+                } else {
+                    ex.add(w);
+                }
+            }
+            if (ex.isEmpty() && st.isEmpty()) return EMPTY;
+            return new BlockList(Collections.unmodifiableSet(ex), st.toArray(new String[0]));
+        }
+    }
+    // ── end A5: vocab ──
 
     // Standard QWERTY 2D key coordinates for default 26x26 proximity LUT
     private static final float[] QWERTY_X = new float[26];
@@ -516,7 +697,7 @@ public final class WordEngine {
         if (alreadyLoadedWords != null) {
             if (onLoaded != null && !alreadyLoadedWords.isEmpty()) {
                 try {
-                    onLoaded.onDictionaryLoaded(new ArrayList<>(alreadyLoadedWords));
+                    onLoaded.onDictionaryLoaded(swipeLexicon(dict));
                 } catch (Throwable ignored) {
                 }
             }
@@ -556,12 +737,25 @@ public final class WordEngine {
                     }
                 }
 
+                // ── A5: vocab ── built-in offensive filter first, so nothing slips through early
+                List<String> blockLines = readRawLines(appCtx, BLOCKLIST_RES);
+                if (blockLines != null) builtinBlock = BlockList.from(blockLines);
+
                 int resId = appCtx.getResources().getIdentifier("words", "raw", appCtx.getPackageName());
                 if (resId != 0) {
                     try (InputStream is = appCtx.getResources().openRawResource(resId);
                          BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
                         built = buildSnapshotFromStream(br);
                     }
+                }
+            } catch (Throwable ignored) {
+            }
+            // ── A5: vocab ── phrase table (bigrams + trigrams + sentence starters), off the UI thread
+            try {
+                List<String> ctxLines = readRawLines(appCtx, BIGRAMS_RES);
+                if (ctxLines != null) {
+                    Map<String, String[]> table = parseContextTable(ctxLines);
+                    if (!table.isEmpty()) ctxNext = table;
                 }
             } catch (Throwable ignored) {
             }
@@ -580,7 +774,7 @@ public final class WordEngine {
             if (built != null && !built.words.isEmpty()) {
                 for (LoadListener l : listenersToNotify) {
                     try {
-                        l.onDictionaryLoaded(new ArrayList<>(built.words));
+                        l.onDictionaryLoaded(swipeLexicon(built));
                     } catch (Throwable ignored) {
                     }
                 }
@@ -641,9 +835,11 @@ public final class WordEngine {
     }
 
     private static DictSnapshot buildSnapshotFromStream(BufferedReader br) throws Exception {
-        List<String> temp = new ArrayList<>(18500);
-        Set<String> set = new HashSet<>(24000);
-        Map<String, Integer> ranks = new HashMap<>(24000);
+        List<String> temp = new ArrayList<>(80000);
+        Set<String> set = new HashSet<>(110000);
+        Map<String, Integer> ranks = new HashMap<>(110000);
+        // ── A5: vocab ── display casing for words that are not plain lowercase (London, iPhone, TV)
+        Map<String, String> display = new HashMap<>(8192);
 
         String line;
         int r = 0;
@@ -651,9 +847,12 @@ public final class WordEngine {
         boolean injectedTech = false;
 
         while ((line = br.readLine()) != null) {
-            String w = line.trim().toLowerCase(Locale.US);
-            if (w.isEmpty() || w.length() > MAX_WORD_LEN) continue;
+            String raw = line.trim();
+            if (raw.isEmpty() || raw.charAt(0) == '#') continue;
+            String w = raw.toLowerCase(Locale.US);
+            if (w.length() > MAX_WORD_LEN) continue;
             if (EXCLUDED_JUNK.contains(w)) continue;
+            if (!raw.equals(w) && !set.contains(w)) display.put(w, raw);
 
             // Inject missing common contractions right around natural contraction ranks (~rank 100)
             if (!injectedContractions && r >= 100) {
@@ -700,7 +899,53 @@ public final class WordEngine {
             }
         }
 
-        return new DictSnapshot(temp, set, ranks);
+        return new DictSnapshot(temp, ranks, display);
+    }
+
+    // ── A5: vocab ── raw resource + context table helpers
+    private static List<String> readRawLines(Context ctx, String name) {
+        int resId = ctx.getResources().getIdentifier(name, "raw", ctx.getPackageName());
+        if (resId == 0) return null;
+        List<String> out = new ArrayList<>(1024);
+        try (InputStream is = ctx.getResources().openRawResource(resId);
+             BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                String t = line.trim();
+                if (!t.isEmpty() && t.charAt(0) != '#') out.add(t);
+            }
+        } catch (Throwable ignored) {
+            return null;
+        }
+        return out;
+    }
+
+    /** Parses "key\tnext1 next2 ..." lines; built-in STATIC_BIGRAMS fill keys the file lacks. */
+    private static Map<String, String[]> parseContextTable(List<String> lines) {
+        Map<String, String[]> table = new HashMap<>(lines.size() * 2 + STATIC_BIGRAMS.size() * 2);
+        for (String line : lines) {
+            int tab = line.indexOf('\t');
+            if (tab <= 0 || tab >= line.length() - 1) continue;
+            String key = line.substring(0, tab).trim().toLowerCase(Locale.US);
+            String[] nexts = line.substring(tab + 1).trim().toLowerCase(Locale.US).split(" +");
+            if (key.isEmpty() || nexts.length == 0) continue;
+            table.put(key, nexts);
+        }
+        if (table.isEmpty()) return table;
+        for (Map.Entry<String, String[]> e : STATIC_BIGRAMS.entrySet()) {
+            if (!table.containsKey(e.getKey())) table.put(e.getKey(), e.getValue());
+        }
+        return Collections.unmodifiableMap(table);
+    }
+
+    /** The top of the lexicon, in display casing, for the swipe index (bounded memory). */
+    private static List<String> swipeLexicon(DictSnapshot snap) {
+        int n = Math.min(snap.words.size(), SWIPE_LEXICON_CAP);
+        List<String> out = new ArrayList<>(n);
+        for (int i = 0; i < n; i++) {
+            out.add(snap.display(snap.words.get(i)));
+        }
+        return out;
     }
 
     public void setLearningPaused(boolean paused) {
@@ -729,6 +974,7 @@ public final class WordEngine {
         String clean = word.trim();
         if (!isValidWordToken(clean, 2, 32)) return;
         String low = clean.toLowerCase(Locale.US);
+        if (isBlocked(low)) return; // ── A5: vocab ── blocked words are never learned
         synchronized (userDataLock) {
             Integer cur = userBoost.get(low);
             int next = (cur == null)
@@ -751,6 +997,7 @@ public final class WordEngine {
         if (!isValidWordToken(p, 1, 24)) return;
         boolean validNext = "a".equals(n) || "i".equals(n) || isValidWordToken(n, 2, 24);
         if (!validNext) return;
+        if (isBlocked(p) || isBlocked(n)) return; // ── A5: vocab ──
         synchronized (userDataLock) {
             String evictedKey = null;
             Map<String, Integer> inner = userBigrams.get(p);
@@ -787,29 +1034,72 @@ public final class WordEngine {
      * with sentence-ending punctuation reset and strict incognito isolation.
      */
     public List<String> predictNextWords(String prevWord, boolean capitalize) {
+        return predictNextWords(null, prevWord, capitalize);
+    }
+
+    // ── A5: vocab ──
+    /**
+     * Next-word prediction from the raw text before the cursor: picks the last two words of the
+     * current sentence itself so trigram context ("let me" -> know) works without extra plumbing.
+     */
+    public List<String> predictNextWordsFromText(CharSequence before, boolean capitalize) {
+        String[] two = lastTwoWords(before);
+        return predictNextWords(two[0], two[1], capitalize);
+    }
+
+    /**
+     * Trigram + bigram + personal-memory next-word prediction. {@code prev2} (the word before
+     * {@code prevWord}) may be null. Blocked words are never returned.
+     */
+    public List<String> predictNextWords(String prev2, String prevWord, boolean capitalize) {
         List<String> out = new ArrayList<>(MAX_SUGGESTIONS);
+        final Map<String, String[]> table = ctxNext;
+        final DictSnapshot snap = this.dict;
         String cleanPrev = prevWord == null ? "" : prevWord.trim();
-        if (cleanPrev.isEmpty() || endsSentence(cleanPrev)) {
-            for (String s : SENTENCE_STARTERS) {
-                out.add(formatNext(s, capitalize));
-            }
-            return out;
-        }
-        String low = stripTrailingPunct(cleanPrev).toLowerCase(Locale.US);
+        String low = (cleanPrev.isEmpty() || endsSentence(cleanPrev))
+                ? "" : stripTrailingPunct(cleanPrev).toLowerCase(Locale.US);
         if (low.isEmpty()) {
-            for (String s : SENTENCE_STARTERS) {
-                out.add(formatNext(s, capitalize));
+            String[] starters = table.get("^");
+            if (starters == null) starters = SENTENCE_STARTERS;
+            String[] personal = personalPredict(null, null);
+            if (personal != null) {
+                for (int i = 0; i < personal.length && out.size() < 1; i++) {
+                    addPrediction(out, personal[i], capitalize, snap);
+                }
+            }
+            for (int i = 0; i < starters.length && out.size() < MAX_SUGGESTIONS; i++) {
+                addPrediction(out, starters[i], capitalize, snap);
+            }
+            for (int i = 0; i < SENTENCE_STARTERS.length && out.size() < MAX_SUGGESTIONS; i++) {
+                addPrediction(out, SENTENCE_STARTERS[i], capitalize, snap);
             }
             return out;
         }
+        String low2 = null;
+        if (prev2 != null) {
+            String c2 = prev2.trim();
+            if (!c2.isEmpty() && !endsSentence(c2)) {
+                c2 = stripTrailingPunct(c2).toLowerCase(Locale.US);
+                if (!c2.isEmpty()) low2 = c2;
+            }
+        }
 
-        String[] builtIn = STATIC_BIGRAMS.get(low);
+        String[] tri = low2 != null ? table.get(low2 + " " + low) : null;
+        String[] builtIn = table.get(low);
         BigramEntry[] learned = learningPaused ? null : userSnap.bigrams.get(low);
+        String[] personal = personalPredict(low2, low);
 
-        // Unified smoothed ranking into a 3-slot top-K tracker (zero sort allocations)
-        String[] topWords = new String[MAX_SUGGESTIONS];
-        int[] topScores = new int[MAX_SUGGESTIONS];
+        // Unified smoothed ranking into a top-K tracker (slack slots absorb blocked words)
+        String[] topWords = new String[MAX_SUGGESTIONS + 3];
+        int[] topScores = new int[MAX_SUGGESTIONS + 3];
         int topCount = 0;
+
+        if (tri != null) {
+            for (int i = 0; i < tri.length; i++) {
+                // Trigram evidence outranks plain bigrams ("see you" -> soon beats "you" -> want)
+                topCount = insertTopWord(topWords, topScores, topCount, tri[i], Math.max(101, 140 - i * 9));
+            }
+        }
 
         if (builtIn != null) {
             for (int i = 0; i < builtIn.length; i++) {
@@ -845,25 +1135,68 @@ public final class WordEngine {
             }
         }
 
-        for (int i = 0; i < topCount; i++) {
-            String cand = formatNext(topWords[i], capitalize);
-            if (!out.contains(cand)) {
-                out.add(cand);
-                if (out.size() >= MAX_SUGGESTIONS) return out;
+        if (personal != null) {
+            for (int i = 0; i < personal.length; i++) {
+                String w = personal[i];
+                if (w == null || w.isEmpty()) continue;
+                topCount = insertTopWord(topWords, topScores, topCount,
+                        w.toLowerCase(Locale.US), Math.max(90, 135 - i * 15)); // personal habits ~ trigram strength
             }
+        }
+
+        for (int i = 0; i < topCount && out.size() < MAX_SUGGESTIONS; i++) {
+            addPrediction(out, topWords[i], capitalize, snap);
         }
 
         // Fallback common continuations
         String[] fb = capitalize ? FALLBACK_CAP : FALLBACK_MID;
-        for (int i = 0; i < fb.length; i++) {
-            String cand = formatNext(fb[i], capitalize);
-            if (!out.contains(cand)) {
-                out.add(cand);
-                if (out.size() >= MAX_SUGGESTIONS) break;
-            }
+        for (int i = 0; i < fb.length && out.size() < MAX_SUGGESTIONS; i++) {
+            addPrediction(out, fb[i], capitalize, snap);
         }
         return out;
     }
+
+    private void addPrediction(List<String> out, String low, boolean capitalize, DictSnapshot snap) {
+        if (low == null || low.isEmpty() || isBlocked(low)) return;
+        String cand = formatNext(snap.display(low), capitalize);
+        if (!out.contains(cand)) out.add(cand);
+    }
+
+    private String[] personalPredict(String prev2, String prev) {
+        PersonalModel pm = personalModel;
+        if (pm == null || learningPaused) return null;
+        try {
+            return pm.predict(prev2, prev, MAX_SUGGESTIONS);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    /** {prev2, prev} of the current sentence before the cursor (either may be ""). */
+    static String[] lastTwoWords(CharSequence before) {
+        String[] out = {"", ""};
+        if (before == null) return out;
+        int end = before.length();
+        for (int slot = 1; slot >= 0; slot--) {
+            while (end > 0) {
+                char c = before.charAt(end - 1);
+                if (Character.isLetter(c) || c == '\'' || c == '\u2019') break;
+                if (c == '.' || c == '!' || c == '?' || c == '\n' || c == '\u2026') return out;
+                end--;
+            }
+            if (end == 0) return out;
+            int start = end;
+            while (start > 0) {
+                char c = before.charAt(start - 1);
+                if (Character.isLetter(c) || c == '\'' || c == '\u2019') start--;
+                else break;
+            }
+            out[slot] = before.subSequence(start, end).toString().replace('\u2019', '\'');
+            end = start;
+        }
+        return out;
+    }
+    // ── end A5: vocab ──
 
     /**
      * AI Autocorrect without previous-word context.
@@ -952,8 +1285,21 @@ public final class WordEngine {
 
         final DictSnapshot snap = this.dict;
 
-        // 4. Already valid in dictionary?
-        if (snap.wordSet.contains(low)) return null;
+        // 4. Already valid in dictionary? (── A5: vocab ── a very rare word one near-key slip away
+        //    from a very common one is still treated as a typo: "chill" ranking, ⌫ undo teaches it)
+        Integer validRank = snap.wordRank.get(low);
+        if (validRank != null) {
+            if (validRank < RARE_VALID_RANK || hasApostrophe || isUserLearned(low) || low.length() < 4) {
+                return null;
+            }
+            DpScratch rs = DP_SCRATCH.get();
+            String common = findBestCorrection(low, normPrev, snap, geoLut, rs);
+            if (common == null || rs.lastBestEd > 0.6f) return null;
+            Integer cr = snap.wordRank.get(common);
+            if (cr == null || cr >= 3000) return null;
+            String formattedCommon = applyCase(snap.display(common), firstUpper, allUpper);
+            return formattedCommon.equals(rawWord) ? null : formattedCommon;
+        }
 
         // 5. Valid possessives & contractions (e.g. dog's, user's, app's, John's, boss's, students')
         if (hasApostrophe && isValidApostropheForm(low, firstUpper, snap)) {
@@ -977,7 +1323,7 @@ public final class WordEngine {
         }
 
         if (best == null || best.equals(low)) return null;
-        String formatted = applyCase(best, firstUpper, allUpper);
+        String formatted = applyCase(snap.display(best), firstUpper, allUpper);
         return formatted.equals(rawWord) ? null : formatted;
     }
 
@@ -1050,8 +1396,8 @@ public final class WordEngine {
         // 3. Fast O(log N + K) exact prefix lookup in DictSnapshot + sorted UserLearningSnapshot
         int maxRankSeen = Integer.MAX_VALUE;
         int dictMatchCount = 0;
-        String[] topWords = new String[MAX_SUGGESTIONS + 2];
-        int[] topScores = new int[MAX_SUGGESTIONS + 2];
+        String[] topWords = new String[MAX_SUGGESTIONS + 4];
+        int[] topScores = new int[MAX_SUGGESTIONS + 4];
         int topCount = 0;
         int dictSize = snap.words.size();
 
@@ -1125,9 +1471,10 @@ public final class WordEngine {
             }
         }
 
-        // 5. Append top prefix completions
+        // 5. Append top prefix completions (── A5: vocab ── blocked words skipped, display casing)
         for (int i = 0; i < topCount && out.size() < MAX_SUGGESTIONS; i++) {
-            String formatted = applyCase(topWords[i], firstUpper, allUpper);
+            if (isBlocked(topWords[i])) continue;
+            String formatted = applyCase(snap.display(topWords[i]), firstUpper, allUpper);
             if (!out.contains(formatted)) {
                 out.add(formatted);
             }
@@ -1138,7 +1485,7 @@ public final class WordEngine {
             DpScratch scratch = DP_SCRATCH.get();
             String corr = findBestCorrection(low, normPrev, snap, geoLut, scratch);
             if (corr != null && !corr.equals(low)) {
-                String formatted = applyCase(corr, firstUpper, allUpper);
+                String formatted = applyCase(snap.display(corr), firstUpper, allUpper);
                 if (!out.contains(formatted)) {
                     out.add(formatted);
                 }
@@ -1166,9 +1513,21 @@ public final class WordEngine {
      * Respects `learningPaused` strictly.
      */
     float bigramBonusNormalized(String normPrev, String candidateLower) {
-        if (normPrev == null || candidateLower == null) return 0f;
+        if (candidateLower == null) return 0f;
+        // ── A5: vocab ── swipe hands over display casing ("London"); keys are lowercase
+        char c0 = candidateLower.isEmpty() ? 'a' : candidateLower.charAt(0);
+        if (c0 >= 'A' && c0 <= 'Z') candidateLower = candidateLower.toLowerCase(Locale.US);
+        float personal = personalBoost(normPrev, candidateLower);
+        if (normPrev == null) return personal;
+        float base = bigramBonusBase(normPrev, candidateLower);
+        if (personal == 0f) return base;
+        if (base == 0f) return personal;
+        return Math.min(1.0f, Math.max(base, personal) + Math.min(base, personal) * 0.35f);
+    }
+
+    private float bigramBonusBase(String normPrev, String candidateLower) {
         float staticScore = 0f;
-        String[] builtIn = STATIC_BIGRAMS.get(normPrev);
+        String[] builtIn = ctxNext.get(normPrev);
         if (builtIn != null) {
             for (int i = 0; i < builtIn.length; i++) {
                 if (builtIn[i].equals(candidateLower)) {
@@ -1252,11 +1611,9 @@ public final class WordEngine {
                 score += Math.min(18000, 1800 + (ub - USER_WORD_INITIAL_BOOST) * 900);
             }
         }
-        if (normPrev != null) {
-            float bg = bigramBonusNormalized(normPrev, w);
-            if (bg > 0f) {
-                score += (int) (bg * 14000f);
-            }
+        float bg = bigramBonusNormalized(normPrev, w); // ── A5: vocab ── includes personal memory
+        if (bg > 0f) {
+            score += (int) (bg * (normPrev != null ? 14000f : 9000f));
         }
         return score;
     }
@@ -1393,7 +1750,7 @@ public final class WordEngine {
                 }
 
                 float ed = proximityEditDistance(low, cand, maxAllowedCost, lut, prev2, prev1, curr);
-                if (ed <= maxAllowedCost) {
+                if (ed <= maxAllowedCost && !isBlocked(cand)) { // ── A5: vocab ── never correct *to* a blocked word
                     float freqBias = (float) (0.28 * (Math.log(rank + 2.0) / logDenom));
                     float bgBonus = (normPrev != null) ? bigramBonusNormalized(normPrev, cand) : 0f;
                     float score = ed + freqBias - bgBonus * 0.24f;
@@ -1412,7 +1769,7 @@ public final class WordEngine {
     /**
      * Fast 2-word missed-space split recovery (e.g. "inthe"->"in the", "ofthe"->"of the").
      */
-    private static String findBestSpaceSplit(String low, DictSnapshot snap) {
+    private String findBestSpaceSplit(String low, DictSnapshot snap) {
         int len = low.length();
         if (len < 4 || len > 18 || snap.wordRank.isEmpty()) return null;
 
@@ -1437,7 +1794,8 @@ public final class WordEngine {
 
             // Check static bigram affinity for the pair
             boolean isStaticPair = false;
-            String[] nexts = STATIC_BIGRAMS.get(left);
+            if (isBlocked(left) || isBlocked(right)) continue; // ── A5: vocab ──
+            String[] nexts = ctxNext.get(left);
             if (nexts != null && containsString(nexts, right)) {
                 isStaticPair = true;
             }
@@ -1568,6 +1926,7 @@ public final class WordEngine {
     private static String formatNext(String w, boolean capitalize) {
         if ("i".equals(w)) return "I";
         if (w.startsWith("i'")) return "I" + w.substring(1);
+        if (hasInnerUpper(w)) return w; // ── A5: vocab ── iPhone, GitHub, TV keep their casing
         if (capitalize && !w.isEmpty()) {
             return Character.toUpperCase(w.charAt(0)) + w.substring(1);
         }
@@ -1578,6 +1937,7 @@ public final class WordEngine {
         if (allUpper) return word.toUpperCase(Locale.US);
         if ("i".equals(word)) return "I";
         if (word.startsWith("i'")) return "I" + word.substring(1);
+        if (hasInnerUpper(word)) return word; // ── A5: vocab ──
         if (firstUpper && !word.isEmpty()) {
             return Character.toUpperCase(word.charAt(0)) + word.substring(1);
         }
@@ -1591,6 +1951,14 @@ public final class WordEngine {
         String left = applyCase(split.substring(0, sp), firstUpper, false);
         String right = applyCase(split.substring(sp + 1), false, false);
         return left + " " + right;
+    }
+
+    private static boolean hasInnerUpper(String w) {
+        for (int i = 1; i < w.length(); i++) {
+            char c = w.charAt(i);
+            if (c >= 'A' && c <= 'Z') return true;
+        }
+        return false;
     }
 
     private static int letterBitmask(String s) {
@@ -2056,11 +2424,13 @@ public final class WordEngine {
 
     private static final class DictSnapshot {
         static final DictSnapshot EMPTY = new DictSnapshot(
-                Collections.emptyList(), Collections.emptySet(), Collections.emptyMap());
+                Collections.<String>emptyList(), Collections.<String, Integer>emptyMap(),
+                Collections.<String, String>emptyMap());
 
         final List<String> words;
         final Set<String> wordSet;
         final Map<String, Integer> wordRank;
+        final Map<String, String> displayForms;
 
         // Parallel rank-ordered length buckets + 26-bit letter bitmasks for zero-HashMap DP
         final String[][] byLengthWords = new String[MAX_WORD_LEN + 1][];
@@ -2077,10 +2447,12 @@ public final class WordEngine {
         final String[][] top1Words = new String[26][];
         final int[][] top1Ranks = new int[26][];
 
-        DictSnapshot(List<String> words, Set<String> wordSet, Map<String, Integer> wordRank) {
+        DictSnapshot(List<String> words, Map<String, Integer> wordRank, Map<String, String> displayForms) {
             this.words = Collections.unmodifiableList(words);
-            this.wordSet = Collections.unmodifiableSet(wordSet);
             this.wordRank = Collections.unmodifiableMap(wordRank);
+            // ── A5: vocab ── key-set view instead of a second 75k-entry HashSet
+            this.wordSet = this.wordRank.keySet();
+            this.displayForms = Collections.unmodifiableMap(displayForms);
 
             int n = words.size();
             int[] lenCounts = new int[MAX_WORD_LEN + 1];
@@ -2161,6 +2533,12 @@ public final class WordEngine {
             }
             this.sortedWords = sorted;
             this.sortedRanks = sRanks;
+        }
+
+        /** Display spelling of a lowercase lexicon word ("london" -> "London"). */
+        String display(String low) {
+            String d = displayForms.get(low);
+            return d != null ? d : low;
         }
     }
 }
