@@ -4,17 +4,16 @@
     <string name="ime_name">Redline Keyboard</string>
     <string name="subtype_en_us">English (US) — Redline</string>
 
-    <!-- Settings Studio v4.0.0 APEX -->
+    <!-- Settings Studio v5.0.0 OMEGA -->
     <string name="studio_brand">REDLINE</string>
-    <string name="studio_subtitle">APEX Settings Studio</string>
-    <string name="studio_version_fallback">v4.0.0 APEX</string>
+    <string name="studio_subtitle">OMEGA Settings Studio</string>
+    <string name="studio_version_fallback">v5.0.0 OMEGA</string>
 
     <!-- Studio Tabs -->
     <string name="tab_overview">OVERVIEW</string>
     <string name="tab_key_studio">KEY STUDIO</string>
     <string name="tab_themes_fonts">THEMES &amp; FONTS</string>
     <string name="tab_typing_dev">TYPING &amp; DEV</string>
-    <string name="tab_arcade">ARCADE</string>
 
     <!-- Live Stage & Sandbox -->
     <string name="stage_header">Live Key Preview</string>
@@ -44,8 +43,8 @@
     <string name="toast_dict_cleared">Learned dictionary cleared.</string>
     <string name="action_reset_all">Reset All Settings</string>
     <string name="dialog_reset_all_title">Reset all settings?</string>
-    <string name="dialog_reset_all_msg">Restores theme, Key Studio, fonts, toolbar, snippets, and typing preferences to v4.0 APEX defaults.</string>
-    <string name="toast_all_reset">All settings restored to APEX defaults.</string>
+    <string name="dialog_reset_all_msg">Restores theme, Key Studio, Deck FX, fonts, toolbar, snippets, and typing preferences to v5.0 OMEGA defaults.</string>
+    <string name="toast_all_reset">All settings restored to OMEGA defaults.</string>
     <string name="toast_font_loading">Importing font…</string>
     <string name="toast_font_invalid">Invalid font file — choose a valid .ttf or .otf file (max 12MB).</string>
 </resources>

@@ -1,0 +1,1159 @@
+# Everyday phrases the bigram/trigram table is built from (one per line, lowercase).
+# Optional weight: "phrase | 3" counts the phrase three times. Default weight 1.
+# Sentence punctuation is ignored; each line is a fresh sentence start.
+# Keep it natural and chill: how people actually text, chat, post and talk at work.
+
+# ── greetings / check-ins ──
+hey how are you | 3
+hey what's up | 3
+hi how are you doing | 2
+how's it going | 3
+how are you doing | 2
+how was your day | 3
+how was your weekend | 2
+how was the trip
+how have you been | 2
+what are you up to | 3
+what are you doing | 2
+what are you doing tonight
+what's going on | 2
+what's new
+good morning | 3
+good night | 3
+good afternoon
+good evening
+morning everyone
+night night
+sleep well | 2
+sweet dreams
+long time no see
+nice to meet you | 2
+nice to see you
+great to hear from you
+hope you're doing well | 3
+hope you're well | 2
+hope you had a good day | 2
+hope you have a great day | 2
+hope you have a good weekend | 2
+hope all is well | 2
+hope everything is okay
+hope you feel better soon | 2
+hope it goes well
+have a good one | 2
+have a great day | 2
+have a nice day
+have a good night
+have fun | 2
+take care | 3
+talk to you later | 2
+talk to you soon | 2
+talk soon | 2
+see you later | 3
+see you soon | 3
+see you tomorrow | 3
+see you there | 2
+catch you later | 2
+later bro
+miss you | 2
+miss you too | 2
+love you | 3
+love you too | 3
+i love you | 3
+i miss you | 3
+i'm here for you
+i'm proud of you | 2
+you got this | 3
+you've got this | 2
+
+# ── replies / reactions ──
+sounds good | 4
+sounds good to me | 3
+sounds great | 2
+sounds like a plan | 3
+sounds fun | 2
+that sounds amazing
+that sounds like fun
+that's awesome | 3
+that's so cool | 2
+that's great | 2
+that's great news | 2
+that's amazing
+that's crazy | 2
+that's wild | 2
+that's so funny
+that's hilarious
+that's fair | 2
+that's true | 2
+that's right
+that's it
+that's not what i meant
+that makes sense | 3
+makes sense | 3
+that's on me
+my bad | 3
+no worries | 4
+no problem | 3
+no rush | 2
+no way | 2
+no cap
+not bad
+not really | 2
+not sure | 3
+not yet | 2
+not at all
+of course | 3
+for sure | 3
+for real | 3
+fair enough | 2
+oh nice | 2
+oh wow
+oh no | 2
+oh my god | 2
+oh my gosh
+oh okay | 2
+oh yeah | 2
+oh really
+yeah for sure | 2
+yeah i know | 2
+yeah me too | 2
+yeah that's true
+yeah no worries
+yes please | 2
+no thanks | 2
+thank you | 5
+thank you so much | 4
+thank you for your help | 2
+thank you for everything
+thanks so much | 3
+thanks for letting me know | 3
+thanks for the help | 2
+thanks for asking
+thanks a lot | 2
+thanks again | 2
+you're welcome | 3
+anytime
+glad to hear it | 2
+glad you like it
+i'm so happy for you | 2
+congrats on the new job
+congratulations on your
+happy birthday | 4
+happy birthday to you
+happy new year | 2
+happy holidays
+merry christmas | 2
+happy anniversary
+same here | 2
+me too | 3
+me neither
+same lol
+lol same | 2
+lol that's so true
+haha yeah | 2
+haha that's funny
+i know right | 2
+i feel you | 2
+i feel that
+i get it | 2
+i get that
+i see what you mean | 2
+i hear you
+good point | 2
+good idea | 2
+good call | 2
+good luck | 3
+good job | 3
+great job | 2
+nice work | 2
+well done | 2
+big mood
+mood af
+it is what it is | 2
+it's all good | 3
+all good | 3
+all good here
+we're good | 2
+we're all good
+it's fine | 2
+it's okay | 2
+it's not a big deal | 2
+no big deal | 2
+don't worry about it | 3
+don't worry | 2
+never mind | 2
+nvm i got it
+wait what | 2
+what do you mean | 3
+what happened | 2
+what time is it
+are you serious | 2
+are you sure | 2
+are you okay | 3
+are you coming | 2
+are you free | 2
+are you there
+is everything okay | 2
+is that okay | 2
+is it okay if i
+is that right
+
+# ── plans / logistics ──
+on my way | 5
+i'm on my way | 4
+omw | 2
+be there soon | 3
+i'll be there soon | 2
+i'll be there in a few minutes | 2
+i'll be there in five
+i'm almost there | 3
+almost there | 2
+just got here | 2
+i'm here | 2
+i'm outside | 2
+running late | 2
+i'm running late | 3
+running a bit late
+sorry i'm late | 2
+sorry for the late reply | 3
+sorry i missed your call | 2
+i'll call you later | 3
+i'll call you back | 2
+call me when you can | 2
+call me when you get a chance
+text me when you get home | 2
+let me know | 5
+let me know if you need anything | 3
+let me know what you think | 3
+let me know when you're free | 2
+let me know when you get there
+let me check | 3
+let me see | 2
+let me think about it | 2
+let me know if that works | 2
+let's do it | 3
+let's go | 4
+let's get it
+let's meet up | 2
+let's grab lunch | 2
+let's grab coffee
+let's talk later | 2
+let's catch up soon | 2
+let's hang out
+let's play | 2
+let's see what happens
+we should hang out | 2
+we should catch up soon | 2
+we should do this again
+do you want to grab lunch | 2
+do you want to come
+do you want to hang out
+do you want to play
+do you have time | 2
+do you have a minute
+do you know what time
+do you need anything | 2
+do you need help
+can you send me | 2
+can you send me the link | 2
+can you call me | 2
+can you help me | 2
+can you check | 2
+can we talk | 2
+can we move it to
+can i ask you something
+what time works for you | 2
+what time should we meet
+what time do you get off
+when are you free | 2
+when do you want to meet
+where are you | 3
+where do you want to go
+where should we go
+how long will it take
+i'm free tomorrow | 2
+i'm free after work
+i'm free this weekend
+i'm busy right now | 2
+i'm at work | 2
+i'm at home | 2
+i'm on the bus
+i'm on the train
+i'm in a meeting | 2
+heading home | 2
+heading out now
+just got home | 3
+just woke up | 3
+just finished | 2
+just saw this | 2
+just checking in | 3
+just wanted to say | 2
+just wanted to check in | 2
+just let me know | 2
+give me a minute | 2
+give me a sec | 2
+one sec | 2
+hold on | 2
+hang on
+be right back | 2
+see you at the
+meet me at the
+pick me up | 2
+can you pick me up | 2
+i'll pick you up | 2
+i'll grab some food
+want me to bring anything
+what should i bring
+what are we doing tonight
+what's the plan | 3
+what's the plan for tonight
+the plan is to
+sounds like a plan
+i'm down | 3
+i'm down for that | 2
+count me in | 2
+i'm in | 2
+i can't make it | 3
+i can't make it tonight | 2
+maybe next time | 2
+rain check
+next week works | 2
+tomorrow works | 2
+this weekend | 2
+next weekend
+later tonight | 2
+in a bit | 2
+in a few minutes | 2
+in an hour | 2
+at the moment
+right now | 3
+as soon as possible | 2
+as soon as i can | 2
+as soon as i get home
+at the end of the day | 2
+for the first time | 2
+for a while | 2
+all day | 2
+all night
+all the time | 2
+last night | 3
+last week | 2
+this morning | 2
+this afternoon
+this evening
+tonight at
+tomorrow morning | 2
+tomorrow night | 2
+next time | 2
+
+# ── feelings / chill talk ──
+i'm so tired | 3
+i'm tired | 2
+i'm exhausted
+i'm so bored | 2
+i'm bored
+i'm hungry | 2
+i'm starving | 2
+i'm sick | 2
+i'm feeling better | 2
+i'm feeling sick
+i'm so excited | 3
+i'm excited | 2
+i'm so happy | 2
+i'm happy for you
+i'm glad you're okay | 2
+i'm glad you liked it
+i'm so sorry | 3
+i'm sorry to hear that | 3
+i'm not sure | 3
+i'm not sure yet | 2
+i'm not gonna lie
+i'm good thanks | 2
+i'm good | 3
+i'm doing good | 2
+i'm doing well | 2
+i'm fine | 2
+i'm okay | 2
+i'm just chilling | 2
+just chilling | 2
+just vibing | 2
+chilling at home | 2
+not much just chilling
+not much wbu
+not much hbu
+not much you
+honestly i don't know
+honestly it's fine
+to be honest | 2
+ngl that's fire
+ngl i'm tired
+lowkey tired | 2
+lowkey want to
+lowkey love it
+highkey obsessed
+i'm obsessed | 2
+i'm dead | 2
+i can't even | 2
+i can't wait | 3
+can't wait to see you | 3
+can't wait | 3
+i can't believe it | 2
+i can't believe you
+i don't know | 4
+i don't think so | 3
+i don't care | 2
+i don't mind | 2
+i don't want to | 2
+i don't have time
+i don't feel like it
+i didn't know | 2
+i didn't mean to | 2
+i didn't see that
+i think so | 3
+i think it's | 2
+i think we should | 2
+i think i'm
+i guess so | 2
+i hope so | 3
+i hope you're
+i hope it works
+i know right
+i know that | 2
+i was thinking | 2
+i was just | 2
+i was going to | 2
+i was gonna say | 2
+i wanted to ask | 2
+i want to go | 2
+i want to see | 2
+i need to go | 2
+i need to talk to you | 2
+i need some help | 2
+i need a nap | 2
+i need coffee | 2
+i have to go | 3
+i have a question | 2
+i have no idea | 3
+i got you | 2
+i got it | 2
+i'll let you know | 4
+i'll send it to you | 2
+i'll send you the link | 2
+i'll check it out | 2
+i'll take a look | 3
+i'll think about it | 2
+i'll do it | 2
+i'll be back | 2
+i'll be home soon | 2
+i'll text you | 2
+i've been busy | 2
+i've been working on | 2
+i've never seen
+i'd love to | 3
+i'd like to | 2
+i'd rather not
+it's been a while | 2
+it's been a long day | 2
+it was nice | 2
+it was fun | 2
+it was so good | 2
+it was a lot of fun
+it doesn't matter | 2
+it's up to you | 3
+up to you | 2
+whatever you want | 2
+whatever works | 2
+whatever works for you
+either way | 2
+either is fine
+i'm good with that
+that works for me | 3
+works for me | 3
+that would be great | 3
+that would be awesome
+that's a good idea
+that was so fun
+that was amazing
+this is so good
+this is amazing
+this is the best
+this is so cool
+this song is fire
+this game is so good
+the best part is
+the thing is | 2
+the problem is | 2
+the point is
+the whole time | 2
+the rest of the day
+the end of the
+one of the best | 2
+one of my favorite
+a lot of | 3
+a little bit | 3
+a couple of | 2
+a bunch of | 2
+kind of | 3
+sort of | 2
+pretty good | 3
+pretty much | 2
+pretty sure | 2
+so much fun | 2
+so much better | 2
+so good | 2
+so cute | 2
+too much | 2
+way too much
+not too bad | 2
+not a fan
+more or less
+as well | 2
+at least | 3
+at all
+in the morning | 2
+in the meantime
+on the way | 2
+on the weekend
+by the way | 3
+out of the
+because of the
+instead of
+in front of
+next to the
+all of the
+some of the
+most of the
+none of the
+any of the
+each other | 2
+what about you | 3
+how about you | 3
+how about tomorrow | 2
+how about we
+what do you think | 4
+what do you want | 2
+what do you need
+what are you thinking
+who else is coming
+why not | 2
+sure thing | 2
+sure why not
+yeah sure | 2
+okay cool | 2
+okay sounds good | 2
+ok sounds good
+cool cool
+bet see you there
+bet i'll be there
+
+# ── work / email ──
+thanks for the update | 3
+thanks for reaching out | 2
+thanks for getting back to me | 2
+thank you for your time | 2
+please let me know | 3
+please let me know if you have any questions | 3
+let me know if you have any questions | 3
+looking forward to it | 3
+looking forward to hearing from you | 2
+looking forward to working with you
+i'll get back to you | 3
+i'll get back to you soon
+i'll follow up | 2
+just following up | 2
+following up on | 2
+per our conversation
+as discussed | 2
+as mentioned
+attached is the | 2
+please find attached
+i've attached the
+can we schedule a call | 2
+can we hop on a call
+are you available | 2
+are you available tomorrow
+does that work for you | 3
+does tomorrow work
+how does that sound | 2
+sounds good to me
+happy to help | 3
+let me know how it goes
+quick question | 3
+just a quick question
+on it | 2
+working on it | 3
+i'm working on it | 2
+will do | 3
+noted thanks
+got it thanks | 3
+got it | 3
+good to know | 2
+heads up | 2
+just a heads up | 2
+for your reference
+end of day | 2
+by end of day
+first thing tomorrow
+first thing in the morning
+out of office
+in the office
+work from home | 2
+working from home | 2
+on a call | 2
+in a meeting
+the meeting is at
+the deadline is
+the link to the
+the latest version
+the next step is
+next steps | 2
+action items
+best regards | 2
+kind regards | 2
+have a great weekend | 2
+
+# ── tech / dev chat ──
+pushed the fix | 2
+pushed a fix | 2
+merged the pr | 2
+can you review my pr | 2
+can you take a look | 3
+take a look at | 2
+looks good to me | 3
+lgtm thanks
+left some comments | 2
+works on my machine | 2
+it works now | 3
+it's working now | 2
+it doesn't work | 2
+it's not working | 3
+still not working | 2
+something went wrong | 2
+the build is broken | 2
+the build passed
+the tests pass | 2
+tests are passing
+the app crashed | 2
+the app keeps crashing
+the server is down | 2
+the site is down
+restart the server
+clear the cache | 2
+check the logs | 3
+check the docs | 2
+read the docs
+open an issue | 2
+file a bug | 2
+fixed the bug | 2
+found the bug | 2
+there's a bug in | 2
+i think it's a bug
+let me try again | 2
+try it again | 2
+try restarting it
+did you try turning it off and on again
+update the app | 2
+install the update
+download the file
+send me the file | 2
+send me the link | 2
+share the screen
+share your screen
+i'll push it
+i'll deploy it
+deploy to prod
+roll it back
+run the tests | 2
+run the script
+write a script
+the api is down
+the api returns
+null pointer exception
+out of memory
+stack trace
+pull request
+code review | 2
+pair on it
+ship it | 2
+ship it today
+merge it | 2
+on the main branch
+in the repo | 2
+in the readme
+in the config | 2
+in the terminal | 2
+on my phone | 3
+on my laptop | 2
+on the keyboard
+the new keyboard
+swipe typing
+dark mode | 2
+low battery
+my phone died | 2
+my battery is dying
+charge my phone
+the wifi is down
+no signal
+the update broke
+open source | 2
+machine learning
+artificial intelligence
+the new version | 2
+
+# ── gaming ──
+gg wp | 3
+good game | 3
+gg ez
+gl hf
+let's play | 2
+wanna play | 3
+want to play | 2
+are you on | 2
+you on tonight | 2
+hop on | 3
+hop on discord | 2
+get on discord | 2
+join the call | 2
+join my lobby
+join the party
+invite me | 2
+send me an invite | 2
+one more game | 3
+one more round | 2
+last game | 2
+last round
+i'm getting carried
+carry me
+nice shot | 3
+nice play | 2
+nice try
+good try
+so close | 3
+that was close | 2
+that was clutch | 2
+what a clutch
+he's cracked
+they're cracked
+we got this | 2
+we lost | 2
+we won | 2
+i'm lagging | 2
+so much lag
+my ping is high
+the servers are down
+in the queue | 2
+queue up | 2
+ranked game
+level up | 2
+leveled up
+boss fight | 2
+the final boss | 2
+beat the boss
+i beat it | 2
+just beat the game
+new high score | 2
+high score | 2
+save point
+low hp
+need healing | 2
+cover me | 2
+watch out | 2
+behind you | 2
+on my way to b
+push b
+rush b
+fall back
+i'm dead lol
+respawn in
+nerf this
+needs a nerf
+needs a buff
+the new update | 2
+patch notes | 2
+season pass
+battle pass | 2
+
+# ── food / life ──
+what do you want to eat | 2
+what's for dinner | 2
+wanna get food | 2
+let's get food | 2
+i'm grabbing food
+order pizza
+grab some coffee | 2
+coffee run
+going to the gym | 2
+going to bed | 3
+going to sleep | 2
+i'm going to bed
+time for bed
+heading to bed
+just got back | 2
+just got off work | 2
+on my lunch break
+running errands
+cleaning the house
+doing laundry
+watching a movie | 2
+watching netflix
+binge watching
+listening to music
+reading a book
+taking a nap
+walking the dog
+feed the cat
+at the store | 2
+at the mall
+at the beach
+on vacation | 2
+going on a trip
+road trip | 2
+weather is nice
+it's so hot | 2
+it's so cold | 2
+it's raining | 2
+
+# ── common grammar glue (helps general prediction) ──
+i am going to | 2
+i'm going to | 3
+i'm gonna | 3
+are you going to | 2
+you're going to | 2
+we're going to | 2
+going to be | 3
+gonna be | 3
+it's going to be | 2
+is going to be
+want to be
+used to be | 2
+has to be | 2
+needs to be | 2
+have to be
+should be | 2
+would be | 3
+could be | 2
+might be | 2
+will be | 3
+can be
+must be
+to be honest
+to be fair | 2
+to be clear
+have been | 2
+has been | 2
+had been
+there is a | 2
+there are a lot of
+there's a lot of | 2
+there's no way | 2
+there's nothing
+it's time to
+it's hard to
+it's easy to
+it's nice to
+it's good to
+it's a good idea
+it's not that
+i would love to
+i would like to
+would you like to | 2
+do you want me to | 2
+do you wanna | 2
+did you see | 2
+did you get | 2
+did you hear | 2
+did you know
+have you seen | 2
+have you heard
+have you tried | 2
+have you ever
+can you believe
+you know what | 2
+you know what i mean | 2
+you know how | 2
+you have to | 2
+you need to | 2
+you should | 2
+you should try
+you can do it
+you can't
+you don't have to | 2
+you don't need to
+if you want | 3
+if you need anything | 2
+if you have time | 2
+if you can | 2
+if that's okay | 2
+if that works
+if i can | 2
+when i get home | 3
+when you get a chance | 2
+when you're done
+before you go
+after work | 2
+after school
+after that | 2
+before that
+right after
+so far so good
+so i was thinking
+so what do you think
+so excited for
+and then | 2
+and stuff
+or something | 2
+or whatever
+or not
+but i think | 2
+but i don't
+but yeah | 2
+because i was
+because it's
+because i don't
+just in case | 2
+in case you
+at some point
+at the same time | 2
+all the way
+all of a sudden
+as long as | 2
+as much as
+as well as
+even though
+even if
+as if
+so that
+such a good
+such a
+what if
+what kind of
+what time
+how much is it
+how many
+how long
+how do i
+how do you
+how did it go | 2
+how did you
+why did you
+why don't we
+why is it
+who is that
+who are you
+whose is this
+which one | 2
+which one do you want
+
+# ── coverage for very common words (each line gives a natural continuation) ──
+people are so nice
+people who know
+a lot of people
+tell them i said hi
+give them a call
+ask them
+let them know | 2
+the other day | 3
+the other one
+each other
+more than that
+better than ever
+better than nothing
+other than that | 2
+only if you want
+only one
+i told him | 2
+ask him
+tell him i said hi
+two weeks ago
+two of us
+and then | 2
+then we can | 2
+just the two of us
+let us know | 2
+she said yes
+he said no
+i said no
+you said that
+this year | 2
+next year | 2
+last year
+years ago | 2
+for years
+what a day
+every day | 2
+day off
+one day
+being honest
+just being
+i made it | 2
+made my day | 2
+many people
+how many | 2
+too many
+say it again
+say hi to | 2
+what did they say
+life is good | 2
+my life
+real life
+the world
+in the world | 2
+best in the world
+going through it
+through the night
+while you wait
+once in a while
+for a while | 2
+hey man | 2
+oh man | 2
+use it
+use this one
+every time | 2
+every single day
+everyone is here
+around the corner
+around noon
+between us
+how old are you
+old friend
+since last week
+since then
+on my own | 2
+my own
+things are good | 2
+a few things
+another one | 2
+another time
+under the weather
+during the meeting
+my house | 2
+at my place | 2
+your place or mine
+at school | 2
+after school
+see you again
+try again | 2
+never again
+against the wall
+our team
+on the team
+did you ever
+my family | 2
+spend time with family
+no money
+save money
+someone else | 2
+someone told me
+far away
+right away | 2
+go away
+my number
+the number is
+in the city
+a few days | 2
+these days | 2
+my name is | 2
+what's your name | 2
+wanna play | 2
+play a game
+play some music
+wait until tomorrow
+until next time
+for real | 2
+it's real
+so real
+he called me | 2
+i called you
+having fun | 2
+i thought so | 2
+i thought you said
+something different
+i'm done | 2
+are you done
+done for the day
+see you today
+today is the day
+what a person
+nothing much | 2
+nothing really
+anything else | 2
+anything you want
+not yet | 2
+i'm full
+live in the moment
+i told you | 2
+change of plans | 2
+i changed my mind
+good enough | 2
+that's enough
+making dinner
+too bad | 2
+bad day
+not bad at all
+at once
+have you seen it
+stop it
+can't stop
+the music
+my phone is dead
+drink some water
+the guys
+heads up
+it took forever | 2
+small talk
+nice job | 2
+good job | 2
+he came over
+on the other side
+online now
+even though | 2
+more or less
+no less
+in line
+he says hi
+using my phone
+hey everyone | 2
+thanks everyone
+my car | 2
+in the car | 2
+face time
+long story short | 2
+good news | 2
+bad news
+did you see the news
+play games
+at least | 2
+of course | 2
+early morning
+too early
+send me the video | 2
+watch this video | 2
+hanging out with friends | 2
+my friends
+a while ago | 2
+a long time ago
+hey guys | 3
+you guys are the best | 2
+half an hour | 2
+on the other hand
+need a hand
+never mind | 2
+i don't mind
+this guy
+pay you back | 2
+i'll pay
+want some food | 2
+the food was good
+so true | 2
+that's true
+in a few hours | 2
+for hours
+we win
+we lost
+you win
+i got lost
+in my room
+what's wrong | 3
+nothing's wrong
+wrong number
+i just started
+started a new job

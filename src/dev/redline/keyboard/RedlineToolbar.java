@@ -4,7 +4,7 @@ package dev.redline.keyboard;
 enum RedlineToolbar {
     DEV("Terminal", ">_"),
     CLIP("Clipboard", "CLP"),
-    ULTRON("Arcade", "◈"),
+    ULTRON("Ultron deck", "◈"),
     VOICE("Voice", "🎙\uFE0E"),
     SNIPPETS("Snippets", "⚡\uFE0E"),
     EMOJI("Glyphs", "☠\uFE0E"),
@@ -12,6 +12,9 @@ enum RedlineToolbar {
     MARKDOWN("Markdown", "MD"),
     EDITING("Edit text", "Edit"),
     LINK("Link grab", "⇩\uFE0E"),
+    TUNE("Quick tune", "◐"),
+    STUDIO("KeyStudio", "✥"),
+    AXIOM("Axiom", "Δ"),
     NONE("Empty", "");
 
     private static final RedlineToolbar[] DEFAULT_SLOTS = { DEV, CLIP, VOICE, MATH, MARKDOWN };

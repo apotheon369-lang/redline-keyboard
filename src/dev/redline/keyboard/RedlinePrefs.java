@@ -70,7 +70,6 @@ public final class RedlinePrefs {
     public static final String KEY_VOL_DOWN_ACTION = "vol_down_action";   // index into VOLUME_ACTIONS (default 1 = Space)
     public static final String KEY_VOL_UP_ACTION = "vol_up_action";       // default 0 = system volume
     public static final String KEY_VOL_REPEAT = "vol_repeat";             // hold to repeat, default true
-    public static final String KEY_VOL_IN_GAME = "vol_in_game";           // arcade: down = BURST, up = pause
     public static final String[] VOLUME_ACTIONS = {
             "Off (change volume)", "Space", "Backspace", "Enter", "Cursor ←", "Cursor →", "Tab", "Shift"};
 
@@ -85,31 +84,15 @@ public final class RedlinePrefs {
     public static final String KEY_SKIN_PRESS_FX = "skin_press_fx";
     public static final String KEY_SKIN_SWEEP = "skin_sweep";
     public static final String KEY_SKIN_HINTS = "skin_hints";
+    public static final String KEY_DECK_BACKDROP = "deck_backdrop";
+    public static final String KEY_DECK_REACTIVE_FX = "deck_reactive_fx";
+    public static final String KEY_CADENCE_RAIL = "cadence_rail";
     public static final String KEY_SKIN_COLOR_PREFIX = "skin_color_";
 
     public static final int SKIN_FILL = 0, SKIN_SPECIAL = 1, SKIN_LABEL = 2, SKIN_ACCENT = 3, SKIN_SHADOW = 4;
     public static final String[] SKIN_COLOR_SLOTS = {"Letter key colour", "Special key colour", "Label colour",
             "Glow / accent colour", "Shadow colour"};
 
-    // ---- Arcade customisation ----
-    public static final String KEY_ARCADE_DIFFICULTY = "arcade_difficulty";
-    public static final String KEY_ARCADE_PAINT = "arcade_paint";
-    public static final String KEY_ARCADE_BACKDROP = "arcade_backdrop";
-    public static final String KEY_ARCADE_BOSS_EVERY = "arcade_boss_every";
-    public static final String KEY_ARCADE_SPEED_PCT = "arcade_speed_pct";
-    public static final String KEY_ARCADE_START_LIVES = "arcade_start_lives";
-    public static final String KEY_ARCADE_PARTICLES = "arcade_particles";
-    public static final String KEY_ARCADE_FIRE_MODE = "arcade_fire_mode2";
-    public static final String KEY_ARCADE_SHAKE = "arcade_shake";
-    public static final String KEY_ARCADE_SFX = "arcade_sfx";
-    public static final String KEY_ARCADE_HAPTICS = "arcade_haptics";
-    public static final String KEY_ARCADE_DMG_NUMBERS = "arcade_dmg_numbers";
-
-    public static final String[] ARCADE_DIFFICULTIES = {"Cadet", "Pilot", "Ace", "Nightmare"};
-    public static final String[] ARCADE_PAINTS = {"Rosso Corsa", "Giallo Modena", "Blu Elettrico", "Verde Acido",
-            "Viola Neon", "Bianco Avus", "Nero Carbon", "Oro Sole"};
-    public static final String[] ARCADE_BACKDROPS = {"Nebula", "Deep starfield", "Synth grid"};
-    public static final String[] ARCADE_FIRE_MODES = {"FIRE button (manual)", "Fire while touching", "Auto-fire"};
 
     private static final String LEGACY_SEP = "\u001F";
     private static final Pattern LEGACY_SEP_PATTERN = Pattern.compile(Pattern.quote(LEGACY_SEP));
@@ -153,13 +136,10 @@ public final class RedlinePrefs {
             KEY_INCOGNITO,
             KEY_MIC_PERM_ASKED,
             KEY_VOL_REPEAT,
-            KEY_VOL_IN_GAME,
             KEY_SKIN_SWEEP,
             KEY_SKIN_HINTS,
-            KEY_ARCADE_SHAKE,
-            KEY_ARCADE_SFX,
-            KEY_ARCADE_HAPTICS,
-            KEY_ARCADE_DMG_NUMBERS
+            KEY_DECK_REACTIVE_FX,
+            KEY_CADENCE_RAIL
     )));
 
     private static final Map<SharedPreferences, PrefCache> CACHE_BY_SP = new IdentityHashMap<>();
@@ -250,6 +230,16 @@ public final class RedlinePrefs {
         }
     }
 
+    /** Restores just the given keys to their defaults (used by Settings "reset section"). */
+    public void resetKeys(java.util.Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) return;
+        SharedPreferences.Editor ed = sp.edit();
+        for (String k : keys) {
+            if (k != null && !k.isEmpty()) ed.remove(k);
+        }
+        applyAndSync(ed);
+    }
+
     // ---- Theme & Font ----
 
     public RedlineTheme getTheme() {
@@ -258,9 +248,52 @@ public final class RedlinePrefs {
 
     /** Returns the active theme resolved against Android 12+ Material You system colors when DYNAMIC_YOU is selected. */
     public RedlineTheme getResolvedTheme(Context ctx) {
-        RedlineTheme stored = cache.snapshot.theme;
-        return ctx != null ? RedlineTheme.resolve(ctx, stored.id) : stored;
+        // ── A1: theme unity — custom accent + Key Studio colours + top-bar style fold into one theme ──
+        RedlineTheme base = resolveThemePreview(ctx, cache.snapshot.theme.id);
+        int[] sc = cache.snapshot.skinColors;
+        return RedlineTheme.unify(base, sc[SKIN_FILL], sc[SKIN_SPECIAL], sc[SKIN_LABEL], sc[SKIN_ACCENT],
+                getTopBarStyle());
     }
+
+    // ── A1: theme unity / custom accent / top-bar style ──
+    public static final String KEY_CUSTOM_ACCENT_HUE = "a1_custom_accent_hue";   // 0..359 (default 352)
+    public static final String KEY_CUSTOM_BG_TINT = "a1_custom_bg_tint";         // 0..100 (default 35)
+    public static final String KEY_TOP_BAR_STYLE = "a1_top_bar_style";           // RedlineTheme.TOP_BAR_*
+
+    /** Base palette for a theme id (Material You / custom accent resolved), without Key Studio or top-bar overrides. */
+    public RedlineTheme resolveThemePreview(Context ctx, String id) {
+        if (RedlineTheme.CUSTOM_ID.equals(id)) {
+            return RedlineTheme.custom(getCustomAccentHue(), getCustomBgTint());
+        }
+        return ctx != null ? RedlineTheme.resolve(ctx, id) : RedlineTheme.byId(id);
+    }
+
+    public int getCustomAccentHue() {
+        return clamp(safeGetInt(sp, KEY_CUSTOM_ACCENT_HUE, RedlineTheme.CUSTOM_DEFAULT_HUE), 0, 359);
+    }
+
+    public void setCustomAccentHue(int hue) {
+        applyAndSync(sp.edit().putInt(KEY_CUSTOM_ACCENT_HUE, clamp(hue, 0, 359)));
+    }
+
+    public int getCustomBgTint() {
+        return clamp(safeGetInt(sp, KEY_CUSTOM_BG_TINT, RedlineTheme.CUSTOM_DEFAULT_TINT), 0, 100);
+    }
+
+    public void setCustomBgTint(int pct) {
+        applyAndSync(sp.edit().putInt(KEY_CUSTOM_BG_TINT, clamp(pct, 0, 100)));
+    }
+
+    public int getTopBarStyle() {
+        return clamp(safeGetInt(sp, KEY_TOP_BAR_STYLE, RedlineTheme.TOP_BAR_THEME),
+                0, RedlineTheme.TOP_BAR_STYLES.length - 1);
+    }
+
+    public void setTopBarStyle(int style) {
+        applyAndSync(sp.edit().putInt(KEY_TOP_BAR_STYLE,
+                clamp(style, 0, RedlineTheme.TOP_BAR_STYLES.length - 1)));
+    }
+    // ── end A1 ──
 
     public void setThemeId(String id) {
         String valid = RedlineTheme.byId(id).id;
@@ -309,7 +342,7 @@ public final class RedlinePrefs {
     }
 
     public void setFontScalePct(int pct) {
-        applyAndSync(sp.edit().putInt(KEY_FONT_SCALE_PCT, clamp(pct, 80, 135)));
+        applyAndSync(sp.edit().putInt(KEY_FONT_SCALE_PCT, clamp(pct, 60, 160))); // A2: widened 80..135 -> 60..160
     }
 
     public int getKeyWeight() {
@@ -553,7 +586,7 @@ public final class RedlinePrefs {
     }
 
     public void setKeyRadiusDp(int dp) {
-        applyAndSync(sp.edit().putInt(KEY_KEY_RADIUS_DP, clamp(dp, 2, 14)));
+        applyAndSync(sp.edit().putInt(KEY_KEY_RADIUS_DP, clamp(dp, 0, 24))); // A2: widened 2..14 -> 0..24
     }
 
     public boolean wasMicPermissionAsked() {
@@ -648,14 +681,6 @@ public final class RedlinePrefs {
         applyAndSync(sp.edit().putBoolean(KEY_VOL_REPEAT, v));
     }
 
-    public boolean isVolInGame() {
-        return cache.snapshot.volInGame;
-    }
-
-    public void setVolInGame(boolean v) {
-        applyAndSync(sp.edit().putBoolean(KEY_VOL_IN_GAME, v));
-    }
-
     // ---- Key Studio ----
 
     public int getSkinShape() {
@@ -738,6 +763,115 @@ public final class RedlinePrefs {
         applyAndSync(sp.edit().putBoolean(KEY_SKIN_HINTS, v));
     }
 
+    public int getDeckBackdrop() {
+        return cache.snapshot.deckBackdrop;
+    }
+
+    public void setDeckBackdrop(int v) {
+        applyAndSync(sp.edit().putInt(KEY_DECK_BACKDROP, clamp(v, 0, RedlineDeckFx.BACKDROPS.length - 1)));
+    }
+
+    public boolean isDeckReactiveFx() {
+        return cache.snapshot.deckReactiveFx;
+    }
+
+    public void setDeckReactiveFx(boolean v) {
+        applyAndSync(sp.edit().putBoolean(KEY_DECK_REACTIVE_FX, v));
+    }
+
+    public boolean isCadenceRailEnabled() {
+        return cache.snapshot.cadenceRail;
+    }
+
+    public void setCadenceRailEnabled(boolean v) {
+        applyAndSync(sp.edit().putBoolean(KEY_CADENCE_RAIL, v));
+    }
+
+    // ── A3: motion ── (read straight from SharedPreferences: only touched in applyPrefs, never per frame)
+    public static final String KEY_MOTION_MASTER = "motion_master";
+    public static final String KEY_MOTION_IMPACT_FX = "motion_impact_fx";
+    public static final String KEY_MOTION_INTENSITY = "motion_intensity";
+    public static final String KEY_MOTION_SWIPE_TRAIL = "motion_swipe_trail";
+    public static final String KEY_MOTION_COMBO_HEAT = "motion_combo_heat";
+    public static final String KEY_MOTION_PREVIEW_SPRING = "motion_preview_spring";
+    public static final String KEY_MOTION_PANELS = "motion_panels";
+    public static final String KEY_MOTION_SUGGESTIONS = "motion_suggestions";
+    public static final String KEY_AMBIENT_INTENSITY = "motion_ambient_intensity";
+    public static final String KEY_AMBIENT_FPS = "motion_ambient_fps";
+
+    public boolean isMotionMaster() { return sp.getBoolean(KEY_MOTION_MASTER, true); }
+    public void setMotionMaster(boolean v) { applyAndSync(sp.edit().putBoolean(KEY_MOTION_MASTER, v)); }
+    public int getMotionImpactFx() {
+        return clamp(sp.getInt(KEY_MOTION_IMPACT_FX, RedlineMotion.IM_RIPPLE), 0, RedlineMotion.IMPACT_FX.length - 1);
+    }
+    public void setMotionImpactFx(int v) {
+        applyAndSync(sp.edit().putInt(KEY_MOTION_IMPACT_FX, clamp(v, 0, RedlineMotion.IMPACT_FX.length - 1)));
+    }
+    public int getMotionIntensity() { return clamp(sp.getInt(KEY_MOTION_INTENSITY, 80), 0, 100); }
+    public void setMotionIntensity(int v) { applyAndSync(sp.edit().putInt(KEY_MOTION_INTENSITY, clamp(v, 0, 100))); }
+    public boolean isMotionSwipeTrail() { return sp.getBoolean(KEY_MOTION_SWIPE_TRAIL, true); }
+    public void setMotionSwipeTrail(boolean v) { applyAndSync(sp.edit().putBoolean(KEY_MOTION_SWIPE_TRAIL, v)); }
+    public boolean isMotionComboHeat() { return sp.getBoolean(KEY_MOTION_COMBO_HEAT, true); }
+    public void setMotionComboHeat(boolean v) { applyAndSync(sp.edit().putBoolean(KEY_MOTION_COMBO_HEAT, v)); }
+    public boolean isMotionPreviewSpring() { return sp.getBoolean(KEY_MOTION_PREVIEW_SPRING, true); }
+    public void setMotionPreviewSpring(boolean v) { applyAndSync(sp.edit().putBoolean(KEY_MOTION_PREVIEW_SPRING, v)); }
+    public boolean isMotionPanels() { return sp.getBoolean(KEY_MOTION_PANELS, true); }
+    public void setMotionPanels(boolean v) { applyAndSync(sp.edit().putBoolean(KEY_MOTION_PANELS, v)); }
+    public boolean isMotionSuggestions() { return sp.getBoolean(KEY_MOTION_SUGGESTIONS, true); }
+    public void setMotionSuggestions(boolean v) { applyAndSync(sp.edit().putBoolean(KEY_MOTION_SUGGESTIONS, v)); }
+    /** Ambient backdrop strength 0..100 (100 = original look). */
+    public int getAmbientIntensity() { return clamp(sp.getInt(KEY_AMBIENT_INTENSITY, 100), 0, 100); }
+    public void setAmbientIntensity(int v) { applyAndSync(sp.edit().putInt(KEY_AMBIENT_INTENSITY, clamp(v, 0, 100))); }
+    /** Index into RedlineMotion.FPS_CAPS; default 2 = 30 fps. */
+    public int getAmbientFpsIndex() {
+        return clamp(sp.getInt(KEY_AMBIENT_FPS, 2), 0, RedlineMotion.FPS_CAPS.length - 1);
+    }
+    public void setAmbientFpsIndex(int v) {
+        applyAndSync(sp.edit().putInt(KEY_AMBIENT_FPS, clamp(v, 0, RedlineMotion.FPS_CAPS.length - 1)));
+    }
+    // ── end A3: motion ──
+
+    // ── A5: vocab ── (read straight from SharedPreferences: only touched on change, never per key)
+    public static final String KEY_VOCAB_OFFENSIVE_FILTER = "vocab_offensive_filter"; // default true
+    public static final String KEY_VOCAB_BLOCKED = "vocab_blocked_words_v1";          // JSON string list
+
+    public boolean isOffensiveFilterEnabled() { return safeGetBoolean(sp, KEY_VOCAB_OFFENSIVE_FILTER, true); }
+    public void setOffensiveFilterEnabled(boolean v) {
+        applyAndSync(sp.edit().putBoolean(KEY_VOCAB_OFFENSIVE_FILTER, v));
+    }
+
+    /** User-blocked words, lowercase, sorted; "stem*" entries block every word with that start. */
+    public List<String> getBlockedWords() {
+        return new ArrayList<>(decodeStringList(sp, KEY_VOCAB_BLOCKED, Collections.<String>emptyList()));
+    }
+
+    public void setBlockedWords(List<String> words) {
+        java.util.TreeSet<String> clean = new java.util.TreeSet<>();
+        if (words != null) {
+            for (String w : words) {
+                String n = normalizeBlockedWord(w);
+                if (!n.isEmpty()) clean.add(n);
+            }
+        }
+        applyAndSync(sp.edit().putString(KEY_VOCAB_BLOCKED, encodeStringListJson(new ArrayList<>(clean))));
+    }
+
+    /** Lowercase, trimmed, letters/apostrophes/hyphens plus an optional trailing '*'; "" if invalid. */
+    public static String normalizeBlockedWord(String raw) {
+        if (raw == null) return "";
+        String w = raw.trim().toLowerCase(Locale.US).replace('’', '\'');
+        boolean stem = w.endsWith("*");
+        if (stem) w = w.substring(0, w.length() - 1).trim();
+        if (w.isEmpty() || w.length() > 32) return "";
+        for (int i = 0; i < w.length(); i++) {
+            char c = w.charAt(i);
+            if (!Character.isLetter(c) && c != '\'' && c != '-') return "";
+        }
+        if (stem && w.length() < 2) return "";
+        return stem ? w + "*" : w;
+    }
+    // ── end A5: vocab ──
+
     /** 0 = follow the theme. */
     public int getSkinColor(int slot) {
         if (slot < 0 || slot >= SKIN_COLOR_SLOTS.length) return 0;
@@ -760,110 +894,120 @@ public final class RedlinePrefs {
                 .remove(KEY_SKIN_BORDER)
                 .remove(KEY_SKIN_PRESS_FX)
                 .remove(KEY_SKIN_SWEEP)
-                .remove(KEY_SKIN_HINTS);
+                .remove(KEY_SKIN_HINTS)
+                .remove(KEY_DECK_BACKDROP)
+                .remove(KEY_DECK_REACTIVE_FX)
+                .remove(KEY_CADENCE_RAIL);
         for (int i = 0; i < SKIN_COLOR_SLOTS.length; i++) {
             e.remove(KEY_SKIN_COLOR_PREFIX + i);
         }
         applyAndSync(e);
     }
 
-    // ---- Arcade customisation ----
+    // ── KEYSTUDIO ─────────────────────────────────────────────────────────
+    public static final String KEY_STUDIO_LAYOUT = "keystudio_layout_v1";   // "id=dx,dy,sw,sh;…"
+    public static final String KEY_STUDIO_SNAP = "keystudio_snap";          // default true
 
-    public int getArcadeDifficulty() {
-        return cache.snapshot.arcadeDifficulty;
+    public String getStudioLayout() {
+        return sp.getString(KEY_STUDIO_LAYOUT, "");
     }
 
-    public void setArcadeDifficulty(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_DIFFICULTY, clamp(v, 0, ARCADE_DIFFICULTIES.length - 1)));
+    public void setStudioLayout(String v) {
+        applyAndSync(sp.edit().putString(KEY_STUDIO_LAYOUT, v == null ? "" : v));
     }
 
-    public int getArcadePaint() {
-        return cache.snapshot.arcadePaint;
+    public boolean isStudioSnap() {
+        return sp.getBoolean(KEY_STUDIO_SNAP, true);
     }
 
-    public void setArcadePaint(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_PAINT, clamp(v, 0, ARCADE_PAINTS.length - 1)));
+    public void setStudioSnap(boolean v) {
+        applyAndSync(sp.edit().putBoolean(KEY_STUDIO_SNAP, v));
     }
 
-    public int getArcadeBackdrop() {
-        return cache.snapshot.arcadeBackdrop;
+    // ── A2: sizing & layouts ──────────────────────────────────────────────
+    // True dp geometry for the key deck. Read straight from SharedPreferences (in-memory map) only when
+    // the view re-lays out, never per frame. Any change reaches the IME through the shared live listener
+    // (unknown keys fall through to keyboardView.applyPrefs), so sizes apply without restarting the IME.
+    public static final String KEY_GEO_KEY_HEIGHT_DP = "geo_key_height_dp";     // 32..72 visual key height
+    public static final String KEY_GEO_ROW_GAP_DP = "geo_row_gap_dp";           // 0..16 vertical gap between rows
+    public static final String KEY_GEO_KEY_GAP_DP = "geo_key_gap_dp";           // 0..16 horizontal gap between keys
+    public static final String KEY_GEO_SIDE_MARGIN_DP = "geo_side_margin_dp";   // 0..48 left/right margin
+    public static final String KEY_GEO_BOTTOM_PAD_DP = "geo_bottom_pad_dp";     // 0..40 above gesture-nav inset
+    public static final String KEY_GEO_TOOLBAR_DP = "geo_toolbar_dp";           // 32..64 top bar height
+    public static final String KEY_GEO_TOOLBAR_TEXT_PCT = "geo_toolbar_text_pct"; // 70..150 top bar icon/text
+    public static final String KEY_GEO_NUMROW_PCT = "geo_numrow_pct";           // 50..100 number row vs key height
+    public static final String KEY_GEO_SPACE_ROW_PCT = "geo_space_row_pct";     // 70..130 spacebar row vs key height
+    public static final String KEY_GEO_SPACE_WIDTH_PCT = "geo_space_width_pct"; // 50..160 spacebar width
+    public static final String KEY_GEO_LAYOUT_MODE = "geo_layout_mode";         // LAYOUT_MODES index
+    public static final String KEY_GEO_ONE_HAND_PCT = "geo_one_hand_pct";       // 60..92 one-handed width
+    public static final String KEY_GEO_SPLIT_GAP_PCT = "geo_split_gap_pct";     // 8..40 split centre gap
+    public static final String KEY_GEO_AUTO_SPLIT = "geo_auto_split";           // split automatically >= 600dp
+    public static final String KEY_GEO_ARRANGEMENT = "geo_arrangement";         // KeyboardLayouts.ARRANGEMENTS
+
+    public static final int LAYOUT_FULL = 0, LAYOUT_ONE_LEFT = 1, LAYOUT_ONE_RIGHT = 2, LAYOUT_SPLIT = 3,
+            LAYOUT_COMPACT = 4;
+    public static final String[] LAYOUT_MODES = {"Full width", "One-handed (left)", "One-handed (right)",
+            "Split / thumb", "Compact"};
+
+    private int geoInt(String key, int def, int lo, int hi) {
+        return clamp(safeGetInt(sp, key, def), lo, hi);
     }
 
-    public void setArcadeBackdrop(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_BACKDROP, clamp(v, 0, ARCADE_BACKDROPS.length - 1)));
+    private void geoPut(String key, int v, int lo, int hi) {
+        applyAndSync(sp.edit().putInt(key, clamp(v, lo, hi)));
     }
 
-    public int getArcadeBossEvery() {
-        return cache.snapshot.arcadeBossEvery;
+    /** Visual key height in dp. Falls back to the legacy "Keyboard Height %" so old setups keep their size. */
+    public int getKeyHeightDp() {
+        int legacy = Math.round(46f * cache.snapshot.heightPct / 104f);
+        return geoInt(KEY_GEO_KEY_HEIGHT_DP, clamp(legacy, 32, 72), 32, 72);
     }
+    public void setKeyHeightDp(int v) { geoPut(KEY_GEO_KEY_HEIGHT_DP, v, 32, 72); }
+    public int getRowGapDp() { return geoInt(KEY_GEO_ROW_GAP_DP, 6, 0, 16); }
+    public void setRowGapDp(int v) { geoPut(KEY_GEO_ROW_GAP_DP, v, 0, 16); }
+    public int getKeyGapDp() { return geoInt(KEY_GEO_KEY_GAP_DP, 6, 0, 16); }
+    public void setKeyGapDp(int v) { geoPut(KEY_GEO_KEY_GAP_DP, v, 0, 16); }
+    public int getSideMarginDp() { return geoInt(KEY_GEO_SIDE_MARGIN_DP, 3, 0, 48); }
+    public void setSideMarginDp(int v) { geoPut(KEY_GEO_SIDE_MARGIN_DP, v, 0, 48); }
+    public int getBottomPadDp() { return geoInt(KEY_GEO_BOTTOM_PAD_DP, 10, 0, 40); }
+    public void setBottomPadDp(int v) { geoPut(KEY_GEO_BOTTOM_PAD_DP, v, 0, 40); }
+    public int getToolbarHeightDp() { return geoInt(KEY_GEO_TOOLBAR_DP, 48, 32, 64); }
+    public void setToolbarHeightDp(int v) { geoPut(KEY_GEO_TOOLBAR_DP, v, 32, 64); }
+    public int getToolbarTextPct() { return geoInt(KEY_GEO_TOOLBAR_TEXT_PCT, 100, 70, 150); }
+    public void setToolbarTextPct(int v) { geoPut(KEY_GEO_TOOLBAR_TEXT_PCT, v, 70, 150); }
+    public int getNumberRowPct() { return geoInt(KEY_GEO_NUMROW_PCT, 88, 50, 100); }
+    public void setNumberRowPct(int v) { geoPut(KEY_GEO_NUMROW_PCT, v, 50, 100); }
+    public int getSpaceRowPct() { return geoInt(KEY_GEO_SPACE_ROW_PCT, 100, 70, 130); }
+    public void setSpaceRowPct(int v) { geoPut(KEY_GEO_SPACE_ROW_PCT, v, 70, 130); }
+    public int getSpaceWidthPct() { return geoInt(KEY_GEO_SPACE_WIDTH_PCT, 100, 50, 160); }
+    public void setSpaceWidthPct(int v) { geoPut(KEY_GEO_SPACE_WIDTH_PCT, v, 50, 160); }
+    public int getLayoutMode() { return geoInt(KEY_GEO_LAYOUT_MODE, LAYOUT_FULL, 0, LAYOUT_MODES.length - 1); }
+    public void setLayoutMode(int v) { geoPut(KEY_GEO_LAYOUT_MODE, v, 0, LAYOUT_MODES.length - 1); }
+    public int getOneHandPct() { return geoInt(KEY_GEO_ONE_HAND_PCT, 80, 60, 92); }
+    public void setOneHandPct(int v) { geoPut(KEY_GEO_ONE_HAND_PCT, v, 60, 92); }
+    public int getSplitGapPct() { return geoInt(KEY_GEO_SPLIT_GAP_PCT, 20, 8, 40); }
+    public void setSplitGapPct(int v) { geoPut(KEY_GEO_SPLIT_GAP_PCT, v, 8, 40); }
+    public int getArrangement() {
+        return geoInt(KEY_GEO_ARRANGEMENT, KeyboardLayouts.ARR_QWERTY, 0, KeyboardLayouts.ARRANGEMENTS.length - 1);
+    }
+    public void setArrangement(int v) { geoPut(KEY_GEO_ARRANGEMENT, v, 0, KeyboardLayouts.ARRANGEMENTS.length - 1); }
 
-    public void setArcadeBossEvery(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_BOSS_EVERY, clamp(v, 2, 6)));
+    public boolean isAutoSplit() {
+        return safeGetBoolean(sp, KEY_GEO_AUTO_SPLIT, true);
     }
+    public void setAutoSplit(boolean v) { applyAndSync(sp.edit().putBoolean(KEY_GEO_AUTO_SPLIT, v)); }
 
-    public int getArcadeSpeedPct() {
-        return cache.snapshot.arcadeSpeedPct;
+    /** Restores every A2 geometry value (plus legacy height, corner size and label size) to defaults. */
+    public void resetGeometry() {
+        applyAndSync(sp.edit()
+                .remove(KEY_GEO_KEY_HEIGHT_DP).remove(KEY_GEO_ROW_GAP_DP).remove(KEY_GEO_KEY_GAP_DP)
+                .remove(KEY_GEO_SIDE_MARGIN_DP).remove(KEY_GEO_BOTTOM_PAD_DP).remove(KEY_GEO_TOOLBAR_DP)
+                .remove(KEY_GEO_TOOLBAR_TEXT_PCT).remove(KEY_GEO_NUMROW_PCT).remove(KEY_GEO_SPACE_ROW_PCT)
+                .remove(KEY_GEO_SPACE_WIDTH_PCT).remove(KEY_GEO_LAYOUT_MODE).remove(KEY_GEO_ONE_HAND_PCT)
+                .remove(KEY_GEO_SPLIT_GAP_PCT).remove(KEY_GEO_AUTO_SPLIT)
+                .remove(KEY_HEIGHT_PCT).remove(KEY_KEY_RADIUS_DP).remove(KEY_FONT_SCALE_PCT));
     }
-
-    public void setArcadeSpeedPct(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_SPEED_PCT, clamp(v, 60, 140)));
-    }
-
-    public int getArcadeStartLives() {
-        return cache.snapshot.arcadeStartLives;
-    }
-
-    public void setArcadeStartLives(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_START_LIVES, clamp(v, 1, 6)));
-    }
-
-    public int getArcadeParticles() {
-        return cache.snapshot.arcadeParticles;
-    }
-
-    public void setArcadeParticles(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_PARTICLES, clamp(v, 0, 100)));
-    }
-
-    public int getArcadeFireMode() {
-        return cache.snapshot.arcadeFireMode;
-    }
-
-    public void setArcadeFireMode(int v) {
-        applyAndSync(sp.edit().putInt(KEY_ARCADE_FIRE_MODE, clamp(v, 0, ARCADE_FIRE_MODES.length - 1)));
-    }
-
-    public boolean isArcadeShake() {
-        return cache.snapshot.arcadeShake;
-    }
-
-    public void setArcadeShake(boolean v) {
-        applyAndSync(sp.edit().putBoolean(KEY_ARCADE_SHAKE, v));
-    }
-
-    public boolean isArcadeSfx() {
-        return cache.snapshot.arcadeSfx;
-    }
-
-    public void setArcadeSfx(boolean v) {
-        applyAndSync(sp.edit().putBoolean(KEY_ARCADE_SFX, v));
-    }
-
-    public boolean isArcadeHaptics() {
-        return cache.snapshot.arcadeHaptics;
-    }
-
-    public void setArcadeHaptics(boolean v) {
-        applyAndSync(sp.edit().putBoolean(KEY_ARCADE_HAPTICS, v));
-    }
-
-    public boolean isArcadeDamageNumbers() {
-        return cache.snapshot.arcadeDmgNumbers;
-    }
-
-    public void setArcadeDamageNumbers(boolean v) {
-        applyAndSync(sp.edit().putBoolean(KEY_ARCADE_DMG_NUMBERS, v));
-    }
+    // ── end A2 ────────────────────────────────────────────────────────────
 
     // ---- Atomic multi-key BatchEditor transaction API ----
 
@@ -927,6 +1071,21 @@ public final class RedlinePrefs {
 
         public BatchEditor setSkinHints(boolean v) {
             editor.putBoolean(KEY_SKIN_HINTS, v);
+            return this;
+        }
+
+        public BatchEditor setDeckBackdrop(int v) {
+            editor.putInt(KEY_DECK_BACKDROP, clamp(v, 0, RedlineDeckFx.BACKDROPS.length - 1));
+            return this;
+        }
+
+        public BatchEditor setDeckReactiveFx(boolean v) {
+            editor.putBoolean(KEY_DECK_REACTIVE_FX, v);
+            return this;
+        }
+
+        public BatchEditor setCadenceRailEnabled(boolean v) {
+            editor.putBoolean(KEY_CADENCE_RAIL, v);
             return this;
         }
 
@@ -1025,7 +1184,6 @@ public final class RedlinePrefs {
         final int volDownAction;
         final int volUpAction;
         final boolean volRepeat;
-        final boolean volInGame;
         final int skinShape;
         final int skinTexture;
         final int skinTextureAmt;
@@ -1036,19 +1194,10 @@ public final class RedlinePrefs {
         final int skinPressFx;
         final boolean skinSweep;
         final boolean skinHints;
+        final int deckBackdrop;
+        final boolean deckReactiveFx;
+        final boolean cadenceRail;
         final int[] skinColors;
-        final int arcadeDifficulty;
-        final int arcadePaint;
-        final int arcadeBackdrop;
-        final int arcadeBossEvery;
-        final int arcadeSpeedPct;
-        final int arcadeStartLives;
-        final int arcadeParticles;
-        final int arcadeFireMode;
-        final boolean arcadeShake;
-        final boolean arcadeSfx;
-        final boolean arcadeHaptics;
-        final boolean arcadeDmgNumbers;
 
         Snapshot(SharedPreferences sp) {
             this.theme = RedlineTheme.byId(safeGetString(sp, KEY_THEME, RedlineTheme.REDLINE_CRIMSON.id));
@@ -1065,7 +1214,7 @@ public final class RedlinePrefs {
             String cfn = safeGetString(sp, KEY_CUSTOM_FONT_NAME, "Custom Font");
             this.customFontName = (cfn == null || cfn.trim().isEmpty()) ? "Custom Font" : cfn;
 
-            this.fontScalePct = clamp(safeGetInt(sp, KEY_FONT_SCALE_PCT, 105), 80, 135);
+            this.fontScalePct = clamp(safeGetInt(sp, KEY_FONT_SCALE_PCT, 105), 60, 160); // A2: widened
             int oldWeight = safeGetBoolean(sp, KEY_BOLD_KEYS, true) ? 1 : 0;
             this.keyWeight = clamp(safeGetInt(sp, KEY_KEY_WEIGHT, oldWeight), 0, 2);
 
@@ -1092,7 +1241,7 @@ public final class RedlinePrefs {
             this.suggestions = safeGetBoolean(sp, KEY_SUGGESTIONS, true);
             this.keyPopup = safeGetBoolean(sp, KEY_KEY_POPUP, true);
             this.hapticMs = clamp(safeGetInt(sp, KEY_HAPTIC_MS, 12), 0, 35);
-            this.keyRadiusDp = clamp(safeGetInt(sp, KEY_KEY_RADIUS_DP, 6), 2, 14);
+            this.keyRadiusDp = clamp(safeGetInt(sp, KEY_KEY_RADIUS_DP, 6), 0, 24); // A2: widened
             this.micPermAsked = safeGetBoolean(sp, KEY_MIC_PERM_ASKED, false);
 
             this.snippets = decodeStringList(sp, KEY_SNIPPETS, DEFAULT_SNIPPETS_LIST);
@@ -1105,7 +1254,6 @@ public final class RedlinePrefs {
             this.volDownAction = clamp(safeGetInt(sp, KEY_VOL_DOWN_ACTION, 1), 0, VOLUME_ACTIONS.length - 1);
             this.volUpAction = clamp(safeGetInt(sp, KEY_VOL_UP_ACTION, 0), 0, VOLUME_ACTIONS.length - 1);
             this.volRepeat = safeGetBoolean(sp, KEY_VOL_REPEAT, true);
-            this.volInGame = safeGetBoolean(sp, KEY_VOL_IN_GAME, true);
 
             this.skinShape = clamp(safeGetInt(sp, KEY_SKIN_SHAPE, 0), 0, KeySkin.SHAPES.length - 1);
             this.skinTexture = clamp(safeGetInt(sp, KEY_SKIN_TEXTURE, 0), 0, KeySkin.TEXTURES.length - 1);
@@ -1117,23 +1265,15 @@ public final class RedlinePrefs {
             this.skinPressFx = clamp(safeGetInt(sp, KEY_SKIN_PRESS_FX, 0), 0, KeySkin.PRESS_FX.length - 1);
             this.skinSweep = safeGetBoolean(sp, KEY_SKIN_SWEEP, false);
             this.skinHints = safeGetBoolean(sp, KEY_SKIN_HINTS, true);
+            this.deckBackdrop = clamp(safeGetInt(sp, KEY_DECK_BACKDROP, RedlineDeckFx.BD_NEURAL_MESH),
+                    0, RedlineDeckFx.BACKDROPS.length - 1);
+            this.deckReactiveFx = safeGetBoolean(sp, KEY_DECK_REACTIVE_FX, true);
+            this.cadenceRail = safeGetBoolean(sp, KEY_CADENCE_RAIL, true);
             this.skinColors = new int[SKIN_COLOR_SLOTS.length];
             for (int i = 0; i < SKIN_COLOR_SLOTS.length; i++) {
                 this.skinColors[i] = safeGetInt(sp, KEY_SKIN_COLOR_PREFIX + i, 0);
             }
 
-            this.arcadeDifficulty = clamp(safeGetInt(sp, KEY_ARCADE_DIFFICULTY, 1), 0, ARCADE_DIFFICULTIES.length - 1);
-            this.arcadePaint = clamp(safeGetInt(sp, KEY_ARCADE_PAINT, 0), 0, ARCADE_PAINTS.length - 1);
-            this.arcadeBackdrop = clamp(safeGetInt(sp, KEY_ARCADE_BACKDROP, 0), 0, ARCADE_BACKDROPS.length - 1);
-            this.arcadeBossEvery = clamp(safeGetInt(sp, KEY_ARCADE_BOSS_EVERY, 3), 2, 6);
-            this.arcadeSpeedPct = clamp(safeGetInt(sp, KEY_ARCADE_SPEED_PCT, 100), 60, 140);
-            this.arcadeStartLives = clamp(safeGetInt(sp, KEY_ARCADE_START_LIVES, 3), 1, 6);
-            this.arcadeParticles = clamp(safeGetInt(sp, KEY_ARCADE_PARTICLES, 80), 0, 100);
-            this.arcadeFireMode = clamp(safeGetInt(sp, KEY_ARCADE_FIRE_MODE, 0), 0, ARCADE_FIRE_MODES.length - 1);
-            this.arcadeShake = safeGetBoolean(sp, KEY_ARCADE_SHAKE, true);
-            this.arcadeSfx = safeGetBoolean(sp, KEY_ARCADE_SFX, true);
-            this.arcadeHaptics = safeGetBoolean(sp, KEY_ARCADE_HAPTICS, true);
-            this.arcadeDmgNumbers = safeGetBoolean(sp, KEY_ARCADE_DMG_NUMBERS, true);
         }
     }
 

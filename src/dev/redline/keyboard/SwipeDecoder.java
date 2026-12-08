@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -69,6 +70,19 @@ public final class SwipeDecoder {
     private final Object buildLock = new Object();
     private BuildJob pendingJob = null;
     private boolean buildWorkerActive = false;
+
+    // ── A5: vocab ── blocklist source that also applies in incognito (when no engine is passed)
+    private volatile WordEngine blockSource = null;
+
+    public void setBlocklistSource(WordEngine engine) {
+        blockSource = engine;
+    }
+
+    private boolean isBlockedWord(WordEngine engine, String word) {
+        WordEngine src = engine != null ? engine : blockSource;
+        return src != null && src.isBlocked(word);
+    }
+    // ── end A5: vocab ──
 
     public synchronized void setDictionary(List<String> words) {
         this.sourceWords = words != null ? new ArrayList<>(words) : Collections.emptyList();
@@ -317,7 +331,7 @@ public final class SwipeDecoder {
             normalizeShape(locX, locY, shpX, shpY);
 
             float freqPen = (float) (0.46 * (Math.log(rank + 2.0) / logMax));
-            if (w.length() == 2 && !COMMON_TWO_LETTER.contains(w) && rank >= 400) {
+            if (w.length() == 2 && !COMMON_TWO_LETTER.contains(w.toLowerCase(Locale.US)) && rank >= 400) {
                 freqPen += 0.42f;
             }
             if (validFlags[rank] != 0 && CONTRACTION_TIEBREAK.contains(w)) {
@@ -453,6 +467,45 @@ public final class SwipeDecoder {
         }
         if (nPts < 2) return Collections.emptyList();
 
+        // Trim thumb lift-off recoil hook: a short sharp reverse tail at the final sample
+        if (nPts >= 6) {
+            float tx = ux[nPts - 1] - ux[nPts - 2];
+            float ty = uy[nPts - 1] - uy[nPts - 2];
+            float px = ux[nPts - 2] - ux[nPts - 3];
+            float py = uy[nPts - 2] - uy[nPts - 3];
+            float tLen2 = tx * tx + ty * ty;
+            float pLen2 = px * px + py * py;
+            if (tLen2 > 1e-6f && tLen2 < 0.22f && pLen2 > 1e-4f) {
+                float dot = (tx * px + ty * py) / (float) Math.sqrt(tLen2 * pLen2);
+                if (dot < -0.35f) nPts--;
+            }
+        }
+
+        // Corner-preserving 3-point smoothing on interior samples (smooths digitizer jitter without rounding sharp letter turns)
+        if (nPts >= 5) {
+            float prevX = ux[0];
+            float prevY = uy[0];
+            for (int i = 1; i < nPts - 1; i++) {
+                float curX = ux[i];
+                float curY = uy[i];
+                float nextX = ux[i + 1];
+                float nextY = uy[i + 1];
+                float v1x = curX - prevX, v1y = curY - prevY;
+                float v2x = nextX - curX, v2y = nextY - curY;
+                float l1Sq = v1x * v1x + v1y * v1y;
+                float l2Sq = v2x * v2x + v2y * v2y;
+                if (l1Sq > 1e-6f && l2Sq > 1e-6f) {
+                    float dot = v1x * v2x + v1y * v2y;
+                    if (dot > 0f && dot * dot > 0.16f * l1Sq * l2Sq) {
+                        ux[i] = prevX * 0.20f + curX * 0.60f + nextX * 0.20f;
+                        uy[i] = prevY * 0.20f + curY * 0.60f + nextY * 0.20f;
+                    }
+                }
+                prevX = curX;
+                prevY = curY;
+            }
+        }
+
         float uLen = computeSegmentLengths(ux, uy, nPts, sc.segLens);
         if (!Float.isFinite(uLen) || uLen < 0.28f) return Collections.emptyList();
 
@@ -515,7 +568,8 @@ public final class SwipeDecoder {
                 ? engine.normalizeBigramPrev(prevWord)
                 : null;
         final boolean hasUserBoost = (userBoost != null && !userBoost.isEmpty());
-        final float fixedCreditMax = (hasUserBoost ? 0.28f : 0f) + (normPrev != null ? 0.26f : 0f);
+        // ── A5: vocab ── the engine also credits personal memory without a previous word
+        final float fixedCreditMax = (hasUserBoost ? 0.28f : 0f) + (engine != null ? 0.26f : 0f);
 
         // Flat slab references
         final int[] bucketStart = snap.bucketStart;
@@ -657,7 +711,7 @@ public final class SwipeDecoder {
                             freqPenalty -= Math.min(0.28f, ub * 0.045f);
                         }
                     }
-                    if (normPrev != null) {
+                    if (engine != null) {
                         float bg = engine.bigramBonusNormalized(normPrev, word);
                         if (bg > 0f) {
                             freqPenalty -= bg * 0.26f;
@@ -675,7 +729,8 @@ public final class SwipeDecoder {
                             + lenRatioDiff * 0.20f
                             + freqPenalty;
 
-                    if (Float.isFinite(totalCost) && (topCount < MAX_RESULTS || totalCost < cutoff)) {
+                    if (Float.isFinite(totalCost) && (topCount < MAX_RESULTS || totalCost < cutoff)
+                            && !isBlockedWord(engine, word)) { // ── A5: vocab ──
                         topCount = insertTopResult(topWords, topCosts, topCount, word, totalCost);
                         if (topCount == MAX_RESULTS) {
                             cutoff = topCosts[MAX_RESULTS - 1];

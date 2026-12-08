@@ -4,5 +4,6 @@
 <full-backup-content>
     <exclude domain="sharedpref" path="." />
     <exclude domain="file" path="." />
+    <exclude domain="file" path="redline_memory.bin" />
     <exclude domain="database" path="." />
 </full-backup-content>

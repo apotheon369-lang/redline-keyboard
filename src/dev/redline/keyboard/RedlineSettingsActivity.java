@@ -15,10 +15,12 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
 import android.graphics.Insets;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.PixelFormat;
 import android.graphics.Rect;
+import android.graphics.Shader;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -30,9 +32,11 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.provider.OpenableColumns;
 import android.provider.Settings;
+import android.text.Editable;
 import android.text.SpannableString;
 import android.text.Spanned;
 import android.text.TextUtils;
+import android.text.TextWatcher;
 import android.text.style.ForegroundColorSpan;
 import android.view.Gravity;
 import android.view.View;
@@ -57,6 +61,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -79,8 +84,7 @@ public final class RedlineSettingsActivity extends Activity {
     private static final int TAB_KEY_STUDIO = 1;
     private static final int TAB_THEMES_FONTS = 2;
     private static final int TAB_TYPING_DEV = 3;
-    private static final int TAB_ARCADE = 4;
-    private static final int TAB_COUNT = 5;
+    private static final int TAB_COUNT = 4;
 
     private static final String STATE_SANDBOX = "state_sandbox";
     private static final String STATE_SNIP_DRAFT = "state_snip_draft";
@@ -115,7 +119,11 @@ public final class RedlineSettingsActivity extends Activity {
     private TextView stageToggleBtn;
     private LinearLayout stageBody;
     private KeySkinPreview skinPreview;
+    private TextView stageTelemetryStrip;
     private EditText sandboxEdit;
+    private long sandboxStartMs = 0L;
+    private long sandboxLastKeyMs = 0L;
+    private int sandboxKeyCount = 0;
 
     private HorizontalScrollView tabBarScroll;
     private LinearLayout tabBarRow;
@@ -123,7 +131,7 @@ public final class RedlineSettingsActivity extends Activity {
     private View tabBarDivider;
 
     private ScrollView contentScroll;
-    private FrameLayout tabHost;
+    private LinearLayout tabHost;
     private final LinearLayout[] tabContainers = new LinearLayout[TAB_COUNT];
     private final boolean[] tabBuilt = new boolean[TAB_COUNT];
     private final boolean[] tabDirty = new boolean[TAB_COUNT];
@@ -157,11 +165,31 @@ public final class RedlineSettingsActivity extends Activity {
     private String savedSnipDraft = "";
     private int fontRenderGeneration = 0;
 
+    // Studio chrome: section registry (search + per-section reset), tab strip, search box
+    private final List<List<SectionInfo>> tabSections = new ArrayList<>();
+    private final java.util.IdentityHashMap<View, SectionInfo> cardSections = new java.util.IdentityHashMap<>();
+    private final java.util.Set<View> dividerViews =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<View, Boolean>());
+    private SectionInfo currentSection;
+    private int buildingTab = -1;
+    private SectionInfo attributingSection;
+    private SectionInfo lastAttributedSection;
+    private long lastAttributedMs = 0L;
+    private android.content.SharedPreferences studioUiPrefs;
+    private boolean searchActive = false;
+    private final java.util.IdentityHashMap<View, Integer> searchSavedVis = new java.util.IdentityHashMap<>();
+    private TextView searchEmptyView;
+    private EditText searchEdit;
+    private StudioUi.TabStrip tabStrip;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new RedlinePrefs(this);
         dp = getResources().getDisplayMetrics().density;
+        for (int i = 0; i < TAB_COUNT; i++) tabSections.add(new ArrayList<>());
+        studioUiPrefs = getSharedPreferences("redline_settings_studio", Context.MODE_PRIVATE);
+        prefs.registerListener(studioPrefListener);
         bgExecutor = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "redline-settings-io");
             t.setDaemon(true);
@@ -192,6 +220,7 @@ public final class RedlineSettingsActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (prefs != null) prefs.unregisterListener(studioPrefListener);
         if (bgExecutor != null) {
             bgExecutor.shutdownNow();
             bgExecutor = null;
@@ -325,6 +354,10 @@ public final class RedlineSettingsActivity extends Activity {
         if (resultCode != RESULT_OK || data == null) return;
         final Uri uri = data.getData();
         if (uri == null) return;
+        if (RedlineMemoryUi.handleActivityResult(this, requestCode, uri, bgExecutor, // ── A6: memory ──
+                this::refreshMemoryStats)) {
+            return;
+        }
 
         if (requestCode == REQ_PICK_DEVBAR_FONT || requestCode == REQ_PICK_FONT) {
             final boolean isDevBar = (requestCode == REQ_PICK_DEVBAR_FONT);
@@ -396,7 +429,7 @@ public final class RedlineSettingsActivity extends Activity {
                 pi = getPackageManager().getPackageInfo(getPackageName(), 0);
             }
             if (pi != null && pi.versionName != null && !pi.versionName.isEmpty()) {
-                return "v" + pi.versionName + " APEX";
+                return "v" + pi.versionName + " OMEGA";
             }
         } catch (Throwable ignored) {}
         return getString(R.string.studio_version_fallback);
@@ -467,11 +500,11 @@ public final class RedlineSettingsActivity extends Activity {
     @SuppressWarnings("deprecation")
     private void buildShellOnce() {
         RedlineTheme t = prefs.getResolvedTheme(this);
-        configureSystemBars(t);
+        configureSystemBars(chromeTheme());
 
         rootShell = new LinearLayout(this);
         rootShell.setOrientation(LinearLayout.VERTICAL);
-        rootShell.setBackgroundColor(t.deckBg);
+        rootShell.setBackground(makeShellBg());
         rootShell.setFitsSystemWindows(false);
 
         final int padH = px(14);
@@ -513,18 +546,23 @@ public final class RedlineSettingsActivity extends Activity {
         stageLp.topMargin = px(8);
         rootShell.addView(stageCard, stageLp);
 
-        // 3. Pinned 5-Tab Segmented Studio Bar
+        // 3. Pinned Studio tab strip with animated glowing indicator
         buildTabBar(t);
         LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tabLp.topMargin = px(8);
         rootShell.addView(tabBarScroll, tabLp);
 
+        // 3b. Search box: filters every section & row across all tabs
+        rootShell.addView(buildSearchBox(), makeSearchLp());
+
         tabBarDivider = new View(this);
-        tabBarDivider.setBackgroundColor(t.dividerColor);
+        tabBarDivider.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{RedlineTheme.withAlpha(StudioUi.CRIMSON, 0), RedlineTheme.withAlpha(StudioUi.CRIMSON, 140),
+                        RedlineTheme.withAlpha(StudioUi.CRIMSON, 0)}));
         LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, px(1)));
-        divLp.topMargin = px(6);
+        divLp.topMargin = px(8);
         rootShell.addView(tabBarDivider, divLp);
 
         // 4. Scrollable Active Tab Content Area
@@ -532,14 +570,24 @@ public final class RedlineSettingsActivity extends Activity {
         contentScroll.setFillViewport(true);
         contentScroll.setVerticalScrollBarEnabled(false);
 
-        tabHost = new FrameLayout(this);
+        tabHost = new LinearLayout(this);
+        tabHost.setOrientation(LinearLayout.VERTICAL);
+        searchEmptyView = new TextView(this);
+        searchEmptyView.setTextColor(StudioUi.MUTED);
+        searchEmptyView.setTextSize(14f);
+        searchEmptyView.setGravity(Gravity.CENTER);
+        searchEmptyView.setPadding(px(16), px(40), px(16), px(40));
+        searchEmptyView.setVisibility(View.GONE);
+        searchEmptyView.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        tabHost.addView(searchEmptyView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         for (int i = 0; i < TAB_COUNT; i++) {
             LinearLayout page = new LinearLayout(this);
             page.setOrientation(LinearLayout.VERTICAL);
             page.setPadding(0, px(6), 0, px(28));
             page.setVisibility(View.GONE);
             tabContainers[i] = page;
-            tabHost.addView(page, new FrameLayout.LayoutParams(
+            tabHost.addView(page, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
         contentScroll.addView(tabHost, new ViewGroup.LayoutParams(
@@ -550,41 +598,134 @@ public final class RedlineSettingsActivity extends Activity {
 
         setContentView(rootShell);
         rootShell.requestApplyInsets();
+
+        // Entrance: hero, stage, tabs and search rise in with a short stagger
+        StudioUi.enter(mastheadBox, 0, dp);
+        StudioUi.enter(stageCard, 1, dp);
+        StudioUi.enter(tabBarScroll, 2, dp);
+    }
+
+    /** The settings chrome always wears the Sith palette; only the preview shows the active theme. */
+    private static RedlineTheme chromeTheme() {
+        return RedlineTheme.REDLINE_CRIMSON;
+    }
+
+    private Drawable makeShellBg() {
+        return new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFF14020A, StudioUi.OBSIDIAN, StudioUi.OBSIDIAN});
+    }
+
+    private LinearLayout.LayoutParams makeSearchLp() {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = px(8);
+        return lp;
+    }
+
+    private View buildSearchBox() {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.HORIZONTAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
+        box.setPadding(px(14), 0, px(4), 0);
+        box.setMinimumHeight(px(48));
+
+        TextView glyph = new TextView(this);
+        glyph.setText("⌕");
+        glyph.setTextColor(StudioUi.CRIMSON);
+        glyph.setTextSize(18f);
+        glyph.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        box.addView(glyph);
+
+        searchEdit = new EditText(this);
+        searchEdit.setHint("Search settings");
+        searchEdit.setContentDescription("Search settings");
+        searchEdit.setHintTextColor(StudioUi.MUTED);
+        searchEdit.setTextColor(StudioUi.PINK);
+        searchEdit.setTextSize(14.5f);
+        searchEdit.setSingleLine(true);
+        searchEdit.setBackground(null);
+        searchEdit.setMinHeight(px(48));
+        searchEdit.setPadding(px(10), 0, px(6), 0);
+        searchEdit.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        box.addView(searchEdit, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView clear = new TextView(this);
+        clear.setText("✕");
+        clear.setTextColor(StudioUi.PINK);
+        clear.setTextSize(15f);
+        clear.setGravity(Gravity.CENTER);
+        clear.setContentDescription("Clear search");
+        clear.setVisibility(View.GONE);
+        clear.setOnClickListener(v -> searchEdit.setText(""));
+        StudioUi.attachPress(clear, 0.88f);
+        box.addView(clear, new LinearLayout.LayoutParams(px(48), px(48)));
+
+        searchEdit.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
+            @Override public void afterTextChanged(Editable e) {
+                String q = e == null ? "" : e.toString();
+                clear.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
+                applySearch(q);
+            }
+        });
+        searchEdit.setOnFocusChangeListener((v, has) -> box.setBackground(makeSearchBg(has)));
+        box.setBackground(makeSearchBg(false));
+        return box;
+    }
+
+    private Drawable makeSearchBg(boolean focused) {
+        return StudioUi.pill(StudioUi.SURFACE,
+                focused ? StudioUi.CRIMSON_HI : RedlineTheme.withAlpha(StudioUi.CRIMSON, 90),
+                px(14), focused ? 1.6f * dp : dp);
     }
 
     private void buildMasthead(RedlineTheme t) {
         mastheadBox = new LinearLayout(this);
         mastheadBox.setOrientation(LinearLayout.HORIZONTAL);
         mastheadBox.setGravity(Gravity.CENTER_VERTICAL);
-        mastheadBox.setBackground(new MastheadBackground(t, px(14), px(2), Math.max(1f, dp)));
-        mastheadBox.setPadding(px(14), px(12), px(14), px(12));
+        mastheadBox.setBackground(new MastheadBackground(chromeTheme(), px(16), px(2), Math.max(1f, dp)));
+        mastheadBox.setPadding(px(16), px(16), px(16), px(16));
 
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
 
         mastheadTitle = new TextView(this);
         mastheadTitle.setText(R.string.studio_brand);
-        mastheadTitle.setTextColor(t.primaryText);
-        mastheadTitle.setTextSize(26f);
+        mastheadTitle.setTextColor(StudioUi.PINK);
+        mastheadTitle.setTextSize(32f);
+        mastheadTitle.setLetterSpacing(0.06f);
         mastheadTitle.setTypeface(RedlineFonts.load(this, "archivo-black", false));
         mastheadTitle.setIncludeFontPadding(false);
+        mastheadTitle.setShadowLayer(14f * dp, 0f, 0f, RedlineTheme.withAlpha(StudioUi.CRIMSON, 170));
+        mastheadTitle.addOnLayoutChangeListener((v, l, tp, r, b, ol, ot, or, ob) -> {
+            if (r - l == or - ol) return;
+            mastheadTitle.getPaint().setShader(new LinearGradient(0, 0, Math.max(1, r - l), 0,
+                    new int[]{StudioUi.PINK, 0xFFFF8A9C, StudioUi.CRIMSON_HI}, new float[]{0f, 0.55f, 1f},
+                    Shader.TileMode.CLAMP));
+            mastheadTitle.invalidate();
+        });
         if (Build.VERSION.SDK_INT >= 28) mastheadTitle.setAccessibilityHeading(true);
         left.addView(mastheadTitle);
 
         mastheadMeta = new TextView(this);
         mastheadMeta.setText(getString(R.string.studio_subtitle) + " · " + getVersionLabel());
-        mastheadMeta.setTextColor(mutedText(t, t.keyBg));
-        mastheadMeta.setTextSize(11.5f);
-        mastheadMeta.setTypeface(UI_MEDIUM);
-        mastheadMeta.setPadding(0, px(2), 0, 0);
+        mastheadMeta.setTextColor(StudioUi.MUTED);
+        mastheadMeta.setTextSize(12f);
+        mastheadMeta.setLetterSpacing(0.04f);
+        mastheadMeta.setTypeface(MONO_BOLD);
+        mastheadMeta.setPadding(0, px(6), 0, 0);
         left.addView(mastheadMeta);
 
         mastheadBox.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         statusBadge = new TextView(this);
-        statusBadge.setTextSize(10.5f);
+        statusBadge.setTextSize(11f);
         statusBadge.setTypeface(MONO_BOLD);
-        statusBadge.setPadding(px(9), px(6), px(9), px(6));
+        statusBadge.setGravity(Gravity.CENTER);
+        statusBadge.setMinHeight(px(48));
+        statusBadge.setPadding(px(12), px(6), px(12), px(6));
+        StudioUi.attachPress(statusBadge, 0.94f);
         statusBadge.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         statusBadge.setOnClickListener(v -> {
             if (isImeSelected()) {
@@ -606,8 +747,8 @@ public final class RedlineSettingsActivity extends Activity {
     private void buildPinnedStage(RedlineTheme t) {
         stageCard = new LinearLayout(this);
         stageCard.setOrientation(LinearLayout.VERTICAL);
-        stageCard.setPadding(px(10), px(8), px(10), px(8));
-        stageCard.setBackground(makeCardBg(t.keyBg, t.keyBorder, 6));
+        int heroIn = Math.round(StudioUi.GlowCard.inset(dp));
+        stageCard.setPadding(px(12) + heroIn, px(6) + heroIn, px(12) + heroIn, px(10) + heroIn);
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
@@ -616,8 +757,12 @@ public final class RedlineSettingsActivity extends Activity {
         stageTitle = new TextView(this);
         stageTitle.setText(R.string.stage_header);
         stageTitle.setTextColor(t.primaryText);
-        stageTitle.setTextSize(12.5f);
-        stageTitle.setTypeface(UI_MEDIUM);
+        stageTitle.setTextSize(12f);
+        stageTitle.setLetterSpacing(0.14f);
+        stageTitle.setAllCaps(true);
+        stageTitle.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
+        stageTitle.setCompoundDrawablePadding(px(8));
+        stageTitle.setCompoundDrawablesRelative(makeLiveDot(), null, null, null);
         header.addView(stageTitle);
 
         stageMetaChip = new TextView(this);
@@ -631,7 +776,11 @@ public final class RedlineSettingsActivity extends Activity {
         stageToggleBtn = new TextView(this);
         stageToggleBtn.setTextSize(11f);
         stageToggleBtn.setTypeface(MONO_BOLD);
-        stageToggleBtn.setPadding(px(10), px(4), px(10), px(4));
+        stageToggleBtn.setGravity(Gravity.CENTER);
+        stageToggleBtn.setMinHeight(px(48));
+        stageToggleBtn.setMinWidth(px(48));
+        stageToggleBtn.setPadding(px(12), px(4), px(12), px(4));
+        StudioUi.attachPress(stageToggleBtn, 0.92f);
         stageToggleBtn.setOnClickListener(v -> {
             stageExpanded = !stageExpanded;
             applyStageVisibility();
@@ -650,20 +799,57 @@ public final class RedlineSettingsActivity extends Activity {
         skinPreview = new KeySkinPreview(this, prefs);
         LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        prevLp.bottomMargin = px(8);
+        prevLp.bottomMargin = px(6);
         stageBody.addView(skinPreview, prevLp);
+
+        stageTelemetryStrip = new TextView(this);
+        stageTelemetryStrip.setTextSize(10f);
+        stageTelemetryStrip.setTypeface(MONO_BOLD);
+        stageTelemetryStrip.setSingleLine(true);
+        stageTelemetryStrip.setEllipsize(TextUtils.TruncateAt.END);
+        stageTelemetryStrip.setPadding(px(8), px(4), px(8), px(4));
+        LinearLayout.LayoutParams telLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        telLp.bottomMargin = px(6);
+        stageBody.addView(stageTelemetryStrip, telLp);
 
         sandboxEdit = new EditText(this);
         sandboxEdit.setHint(R.string.stage_hint_sandbox);
         sandboxEdit.setTextSize(14.5f);
         sandboxEdit.setSingleLine(false);
         sandboxEdit.setMaxLines(2);
-        sandboxEdit.setMinHeight(px(44));
+        sandboxEdit.setMinHeight(px(48));
         sandboxEdit.setPadding(px(12), px(9), px(12), px(9));
         if (!savedSandboxText.isEmpty()) {
             sandboxEdit.setText(savedSandboxText);
             sandboxEdit.setSelection(savedSandboxText.length());
         }
+        sandboxEdit.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                long now = SystemClock.uptimeMillis();
+                if (s == null || s.length() == 0) {
+                    sandboxStartMs = 0L;
+                    sandboxLastKeyMs = 0L;
+                    sandboxKeyCount = 0;
+                } else {
+                    if (sandboxStartMs == 0L || (sandboxLastKeyMs > 0L && now - sandboxLastKeyMs > 4500L)) {
+                        sandboxStartMs = now;
+                        sandboxKeyCount = Math.max(1, count);
+                    } else if (count > 0) {
+                        sandboxKeyCount += count;
+                    }
+                    sandboxLastKeyMs = now;
+                }
+                updateStageTelemetry(prefs.getResolvedTheme(RedlineSettingsActivity.this));
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {}
+        });
         stageBody.addView(sandboxEdit, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -684,40 +870,71 @@ public final class RedlineSettingsActivity extends Activity {
     }
 
     private void updateStageMetaChip(RedlineTheme t) {
-        if (stageMetaChip == null) return;
-        int shapeIdx = clamp(prefs.getSkinShape(), 0, KeySkin.SHAPES.length - 1);
-        stageMetaChip.setText("· " + t.name + " · " + KeySkin.SHAPES[shapeIdx]);
-        stageMetaChip.setTextColor(readableAccent(t.accentSecondary, t.keyBg));
+        if (stageMetaChip != null) {
+            int shapeIdx = clamp(prefs.getSkinShape(), 0, KeySkin.SHAPES.length - 1);
+            stageMetaChip.setText("· " + t.name + " · " + KeySkin.SHAPES[shapeIdx]);
+            stageMetaChip.setTextColor(StudioUi.VIOLET);
+        }
+        updateStageTelemetry(t);
     }
+
+    private void updateStageTelemetry(RedlineTheme t) {
+        if (stageTelemetryStrip == null || t == null) return;
+        double ratio = RedlineTheme.contrastRatio(t.primaryText, t.keyBg);
+        String grade = ratio >= 7.0 ? "AAA" : (ratio >= 4.5 ? "AA" : "LOW");
+        int bdIdx = clamp(prefs.getDeckBackdrop(), 0, RedlineDeckFx.BACKDROPS.length - 1);
+        int wpm = 0;
+        if (sandboxKeyCount >= 2 && sandboxStartMs > 0L && sandboxLastKeyMs > sandboxStartMs) {
+            double mins = Math.max(0.015, (sandboxLastKeyMs - sandboxStartMs) / 60000.0);
+            wpm = (int) Math.round((sandboxKeyCount / 5.0) / mins);
+        }
+        String text = String.format(Locale.US,
+                "WCAG %.1f:1 %s · FX:%s · NEON %d%% · BURST %d WPM",
+                ratio, grade, RedlineDeckFx.BACKDROPS[bdIdx].toUpperCase(Locale.US),
+                prefs.getNeonIntensity(), wpm);
+        stageTelemetryStrip.setText(text);
+        stageTelemetryStrip.setTextColor(readableAccent(t.accentSecondary, t.toolbarBg));
+        stageTelemetryStrip.setBackground(makeCardBg(t.toolbarBg, t.dividerColor, 4));
+    }
+
+    private static final String[] TAB_GLYPHS = {"◉", "⬢", "◐", "▤"};
 
     private void buildTabBar(RedlineTheme t) {
         tabBarScroll = new HorizontalScrollView(this);
         tabBarScroll.setHorizontalScrollBarEnabled(false);
+        tabBarScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
 
-        tabBarRow = new LinearLayout(this);
-        tabBarRow.setOrientation(LinearLayout.HORIZONTAL);
-        tabBarRow.setGravity(Gravity.CENTER_VERTICAL);
+        tabStrip = new StudioUi.TabStrip(this, dp);
+        tabStrip.setPadding(0, px(2), 0, px(4));
+        tabBarRow = tabStrip;
 
         int[] labelIds = {
                 R.string.tab_overview,
                 R.string.tab_key_studio,
                 R.string.tab_themes_fonts,
-                R.string.tab_typing_dev,
-                R.string.tab_arcade
+                R.string.tab_typing_dev
         };
         for (int i = 0; i < TAB_COUNT; i++) {
             final int tabIdx = i;
             TextView pill = new TextView(this);
-            pill.setText(labelIds[i]);
-            pill.setTextSize(11.5f);
-            pill.setTypeface(MONO_BOLD);
+            String glyph = i < TAB_GLYPHS.length ? TAB_GLYPHS[i] + "  " : "";
+            String label = i < labelIds.length ? getString(labelIds[i]) : ("TAB " + (i + 1));
+            pill.setText(glyph + label);
+            pill.setContentDescription(label + " tab");
+            pill.setTextSize(12.5f);
+            pill.setLetterSpacing(0.08f);
+            pill.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
             pill.setGravity(Gravity.CENTER);
-            pill.setMinHeight(px(38));
-            pill.setPadding(px(13), px(8), px(13), px(8));
-            pill.setOnClickListener(v -> selectTab(tabIdx, true));
+            pill.setMinHeight(px(52));
+            pill.setPadding(px(18), px(10), px(18), px(10));
+            pill.setOnClickListener(v -> {
+                if (searchActive && searchEdit != null) searchEdit.setText("");
+                selectTab(tabIdx, true);
+            });
+            StudioUi.attachPress(pill, 0.94f);
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i < TAB_COUNT - 1) lp.setMarginEnd(px(6));
+            if (i < TAB_COUNT - 1) lp.setMarginEnd(px(4));
             tabBarRow.addView(pill, lp);
             tabPills[i] = pill;
         }
@@ -738,12 +955,15 @@ public final class RedlineSettingsActivity extends Activity {
             tabDirty[next] = false;
         }
 
+        boolean changed = tabContainers[next].getVisibility() != View.VISIBLE;
         for (int i = 0; i < TAB_COUNT; i++) {
             tabContainers[i].setVisibility(i == next ? View.VISIBLE : View.GONE);
         }
+        if (changed && !searchActive) StudioUi.staggerIn(tabContainers[next], dp);
 
         RedlineTheme t = prefs.getResolvedTheme(this);
         restyleTabBar(t);
+        if (tabStrip != null) tabStrip.moveIndicator(next, true);
 
         final TextView selectedPill = tabPills[next];
         if (selectedPill != null && tabBarScroll != null) {
@@ -770,13 +990,7 @@ public final class RedlineSettingsActivity extends Activity {
 
     private void onThemeChangedInPlace() {
         RedlineTheme t = prefs.getResolvedTheme(this);
-        configureSystemBars(t);
-        rootShell.setBackgroundColor(t.deckBg);
-
-        // Re-theme masthead
-        mastheadBox.setBackground(new MastheadBackground(t, px(14), px(2), Math.max(1f, dp)));
-        mastheadTitle.setTextColor(t.primaryText);
-        mastheadMeta.setTextColor(mutedText(t, t.keyBg));
+        configureSystemBars(chromeTheme());
 
         // Re-theme pinned stage (sandboxEdit stays attached & keeps IME focus!)
         restylePinnedStage(t);
@@ -784,7 +998,6 @@ public final class RedlineSettingsActivity extends Activity {
 
         // Re-theme tab bar & divider
         restyleTabBar(t);
-        if (tabBarDivider != null) tabBarDivider.setBackgroundColor(t.dividerColor);
 
         // Mark off-screen tabs dirty; refresh ONLY the currently visible tab preserving scroll
         captureTransientState();
@@ -804,6 +1017,11 @@ public final class RedlineSettingsActivity extends Activity {
 
         updateImeStatus();
         updateMicButton();
+
+        // Keep an active search filter applied to the freshly rebuilt rows
+        if (searchActive && searchEdit != null && searchEdit.getText() != null) {
+            applySearch(searchEdit.getText().toString());
+        }
     }
 
     private void onFontChangedInPlace() {
@@ -823,12 +1041,12 @@ public final class RedlineSettingsActivity extends Activity {
 
     private void restylePinnedStage(RedlineTheme t) {
         if (stageCard == null) return;
-        stageCard.setBackground(makeCardBg(t.keyBg, t.keyBorder, 6));
-        stageTitle.setTextColor(t.primaryText);
+        stageCard.setBackground(new StudioUi.GlowCard(dp, StudioUi.SURFACE, StudioUi.CRIMSON, StudioUi.CRIMSON, true));
+        stageTitle.setTextColor(StudioUi.PINK);
         updateStageMetaChip(t);
-        int toggleFg = readableAccent(t.accentPrimary, t.specialKeyBg);
-        stageToggleBtn.setTextColor(toggleFg);
-        stageToggleBtn.setBackground(makeInteractiveBg(t.specialKeyBg, t.keyBorder, t.accentPrimary, 4));
+        stageToggleBtn.setTextColor(StudioUi.PINK);
+        stageToggleBtn.setBackground(makeInteractiveBg(StudioUi.OBSIDIAN,
+                RedlineTheme.withAlpha(StudioUi.CRIMSON, 110), StudioUi.CRIMSON, 12));
 
         Typeface activeTf = RedlineFonts.load(this, prefs.getFontId(), prefs.getKeyWeight());
         sandboxEdit.setHintTextColor(mutedText(t, t.toolbarBg));
@@ -838,26 +1056,29 @@ public final class RedlineSettingsActivity extends Activity {
     }
 
     private void restyleTabBar(RedlineTheme t) {
-        int inactiveFg = mutedText(t, t.specialKeyBg);
         for (int i = 0; i < TAB_COUNT; i++) {
             TextView pill = tabPills[i];
             if (pill == null) continue;
             boolean sel = (i == activeTab);
-            if (sel) {
-                pill.setTextColor(t.actionKeyText);
-                pill.setBackground(makeInteractiveBg(t.actionKeyBg, t.accentPrimary, t.actionKeyText, 18));
-            } else {
-                pill.setTextColor(inactiveFg);
-                pill.setBackground(makeInteractiveBg(t.specialKeyBg, t.keyBorder, t.accentPrimary, 18));
-            }
+            pill.setTextColor(sel ? StudioUi.PINK : StudioUi.MUTED);
+            pill.setBackground(makeRowRipple(chromeTheme()));
             pill.setSelected(sel);
+            if (Build.VERSION.SDK_INT >= 30) pill.setStateDescription(sel ? "selected" : null);
         }
     }
 
     private void populateTab(int tabIndex) {
         LinearLayout container = tabContainers[tabIndex];
         container.removeAllViews();
-        RedlineTheme t = prefs.getResolvedTheme(this);
+        // Forget the old section/row registry for this tab before rebuilding it
+        for (SectionInfo old : tabSections.get(tabIndex)) {
+            for (View card : old.cards) cardSections.remove(card);
+        }
+        tabSections.get(tabIndex).clear();
+        currentSection = null;
+        buildingTab = tabIndex;
+        // Settings chrome is always Sith; each tab's rows inherit it through the helpers.
+        RedlineTheme t = chromeTheme();
         switch (tabIndex) {
             case TAB_OVERVIEW:
                 buildOverviewTab(container, t);
@@ -871,10 +1092,27 @@ public final class RedlineSettingsActivity extends Activity {
             case TAB_TYPING_DEV:
                 buildTypingDevTab(container, t);
                 break;
-            case TAB_ARCADE:
-                buildArcadeTab(container, t);
-                break;
         }
+        buildingTab = -1;
+        currentSection = null;
+    }
+
+    /** Pulsing crimson "live" dot for the hero preview header. */
+    private Drawable makeLiveDot() {
+        GradientDrawable dot = new GradientDrawable();
+        dot.setShape(GradientDrawable.OVAL);
+        dot.setColor(StudioUi.CRIMSON_HI);
+        dot.setStroke(px(2), RedlineTheme.withAlpha(StudioUi.CRIMSON, 90));
+        dot.setBounds(0, 0, px(10), px(10));
+        if (StudioUi.motionOn()) {
+            android.animation.ObjectAnimator pulse = android.animation.ObjectAnimator.ofInt(dot, "alpha", 255, 90);
+            pulse.setDuration(900);
+            pulse.setRepeatMode(android.animation.ValueAnimator.REVERSE);
+            pulse.setRepeatCount(android.animation.ValueAnimator.INFINITE);
+            pulse.addUpdateListener(a -> { if (stageTitle != null) stageTitle.invalidate(); });
+            pulse.start();
+        }
+        return dot;
     }
 
     // -------------------------------------------------------------------------
@@ -981,12 +1219,84 @@ public final class RedlineSettingsActivity extends Activity {
                 prefs.isVoiceOfflineOnly(), t, false, prefs::setVoiceOfflineOnly);
         root.addView(voiceCard);
 
+        // ── A2: sizing & layouts ── (true dp geometry; replaces the old "Keyboard Height %" slider)
+        // Height = top bar + every row + bottom padding, so each slider below changes the real size.
+        addSectionHeader(root, "Key Size & Layout", t, prefs::resetGeometry);
+        LinearLayout geoLayoutCard = makeCardContainer(t);
+        addChoiceRow(geoLayoutCard, "Layout Mode", RedlinePrefs.LAYOUT_MODES, prefs.getLayoutMode(), t, true,
+                prefs::setLayoutMode);
+        addChoiceRow(geoLayoutCard, "Key Arrangement", KeyboardLayouts.ARRANGEMENTS, prefs.getArrangement(), t, true,
+                prefs::setArrangement);
+        addSliderRow(geoLayoutCard, "One-Handed Width", prefs.getOneHandPct(), 60, 92, "%", t, false,
+                prefs::setOneHandPct, null);
+        addDivider(geoLayoutCard, t);
+        addSliderRow(geoLayoutCard, "Split Centre Gap", prefs.getSplitGapPct(), 8, 40, "%", t, false,
+                prefs::setSplitGapPct, null);
+        addDivider(geoLayoutCard, t);
+        addToggleRow(geoLayoutCard, "Auto Split on Wide Screens",
+                "Split the keys for thumbs when the keyboard is 600dp or wider (landscape, tablets)",
+                prefs.isAutoSplit(), t, false, prefs::setAutoSplit);
+        root.addView(geoLayoutCard);
+
+        LinearLayout geoKeysCard = makeCardContainer(t);
+        addSliderRow(geoKeysCard, "Key Height", prefs.getKeyHeightDp(), 32, 72, "dp", t, false,
+                prefs::setKeyHeightDp, null);
+        addDivider(geoKeysCard, t);
+        addSliderRow(geoKeysCard, "Row Gap (vertical)", prefs.getRowGapDp(), 0, 16, "dp", t, false,
+                prefs::setRowGapDp, null);
+        addDivider(geoKeysCard, t);
+        addSliderRow(geoKeysCard, "Key Gap (horizontal)", prefs.getKeyGapDp(), 0, 16, "dp", t, false,
+                prefs::setKeyGapDp, null);
+        addDivider(geoKeysCard, t);
+        addSliderRow(geoKeysCard, "Side Margins", prefs.getSideMarginDp(), 0, 48, "dp", t, false,
+                prefs::setSideMarginDp, null);
+        addDivider(geoKeysCard, t);
+        addSliderRow(geoKeysCard, "Bottom Padding (gesture bar)", prefs.getBottomPadDp(), 0, 40, "dp", t, false,
+                prefs::setBottomPadDp, null);
+        addDivider(geoKeysCard, t);
+        addSliderRow(geoKeysCard, "Number Row Height", prefs.getNumberRowPct(), 50, 100, "%", t, false,
+                prefs::setNumberRowPct, null);
+        addDivider(geoKeysCard, t);
+        addSliderRow(geoKeysCard, "Spacebar Row Height", prefs.getSpaceRowPct(), 70, 130, "%", t, false,
+                prefs::setSpaceRowPct, null);
+        addDivider(geoKeysCard, t);
+        addSliderRow(geoKeysCard, "Spacebar Width", prefs.getSpaceWidthPct(), 50, 160, "%", t, false,
+                prefs::setSpaceWidthPct, null);
+        root.addView(geoKeysCard);
+
+        LinearLayout geoBarCard = makeCardContainer(t);
+        addSliderRow(geoBarCard, "Top Bar Height", prefs.getToolbarHeightDp(), 32, 64, "dp", t, false,
+                prefs::setToolbarHeightDp, null);
+        addDivider(geoBarCard, t);
+        addSliderRow(geoBarCard, "Top Bar Icon & Text Size", prefs.getToolbarTextPct(), 70, 150, "%", t, false,
+                prefs::setToolbarTextPct, null);
+        root.addView(geoBarCard);
+
+        // KeyStudio per-key drag & resize summary + reset
+        KeyStudio ksPreview = new KeyStudio();
+        ksPreview.load(prefs.getStudioLayout());
+        int ksCount = ksPreview.size();
+        LinearLayout ksCard = makeCardContainer(t);
+        TextView ksNote = new TextView(this);
+        ksNote.setText("Move & resize individual keys from ULTRON → TOOLS → KEYSTUDIO (or add ✥ KeyStudio to the toolbar).");
+        ksNote.setTextSize(11.5f);
+        ksNote.setTextColor(mutedText(t, t.toolbarBg));
+        ksNote.setPadding(0, px(2), 0, px(8));
+        ksCard.addView(ksNote);
+        addDivider(ksCard, t);
+        final TextView[] ksPillRef = new TextView[1];
+        ksPillRef[0] = addActionRow(ksCard, "Reset KeyStudio Layout",
+                ksCount > 0 ? ksCount + " moved" : "Default", t, false, v -> {
+                    prefs.setStudioLayout("");
+                    if (ksPillRef[0] != null) ksPillRef[0].setText("Default");
+                    Toast.makeText(this, "KeyStudio key positions & sizes reset.", Toast.LENGTH_SHORT).show();
+                });
+        root.addView(ksCard);
+        // ── end A2 ──
+
         // Ergonomics & Haptics
         addSectionHeader(root, "Ergonomics & Haptics", t);
         LinearLayout ergoCard = makeCardContainer(t);
-        addSliderRow(ergoCard, "Keyboard Height", prefs.getHeightPct(), 85, 130, "%", t, false,
-                prefs::setHeightPct, null);
-        addDivider(ergoCard, t);
         addSliderRow(ergoCard, "Haptic Pulse (0 = off)", prefs.getHapticMs(), 0, 35, "ms", t, false,
                 prefs::setHapticMs, null);
         root.addView(ergoCard);
@@ -1013,7 +1323,7 @@ public final class RedlineSettingsActivity extends Activity {
         LinearLayout maintCard = makeCardContainer(t);
         addActionRow(maintCard, getString(R.string.action_clear_dict), "Wipe learned words", t, true,
                 v -> confirmClearLearnedDictionary());
-        addActionRow(maintCard, getString(R.string.action_reset_all), "Restore v4.0 defaults", t, false,
+        addActionRow(maintCard, getString(R.string.action_reset_all), "Restore v5.0 OMEGA defaults", t, false,
                 v -> confirmResetAllSettings());
         root.addView(maintCard);
 
@@ -1055,8 +1365,8 @@ public final class RedlineSettingsActivity extends Activity {
             chip.setText("✦ " + KeySkin.PRESETS[i]);
             chip.setTextSize(12f);
             chip.setTypeface(UI_MEDIUM);
-            chip.setPadding(px(12), px(9), px(12), px(9));
-            chip.setMinHeight(px(40));
+            chip.setPadding(px(13), px(10), px(13), px(10));
+            chip.setMinHeight(px(48));
             chip.setGravity(Gravity.CENTER);
             chip.setOnClickListener(v -> {
                 KeySkin.applyPreset(prefs, idx);
@@ -1102,7 +1412,7 @@ public final class RedlineSettingsActivity extends Activity {
         keyStudioSyncers.add(addSliderRow(geomCard, "Border Width (0 = none)", prefs.getSkinBorder(), 0, 6, "", t, true,
                 v -> { prefs.setSkinBorder(v); refreshPreviewAndChip(); }, () -> prefs.getSkinBorder()));
         addDivider(geomCard, t);
-        keyStudioSyncers.add(addSliderRow(geomCard, "Corner Size", prefs.getKeyRadiusDp(), 2, 14, "dp", t, true,
+        keyStudioSyncers.add(addSliderRow(geomCard, "Corner Size", prefs.getKeyRadiusDp(), 0, 24, "dp", t, true,
                 v -> { prefs.setKeyRadiusDp(v); refreshPreviewAndChip(); }, () -> prefs.getKeyRadiusDp()));
         root.addView(geomCard);
 
@@ -1114,6 +1424,67 @@ public final class RedlineSettingsActivity extends Activity {
             keyStudioSyncers.add(addColorRow(colorCard, slot, t, divider));
         }
         root.addView(colorCard);
+
+        // OMEGA Ambient Chassis & Reactive HUD
+        addSectionHeader(root, "OMEGA Deck FX & HUD", t);
+        LinearLayout deckFxCard = makeCardContainer(t);
+        keyStudioSyncers.add(addChoiceRow(deckFxCard, "Deck Backdrop", RedlineDeckFx.BACKDROPS,
+                prefs.getDeckBackdrop(), t, true,
+                v -> { prefs.setDeckBackdrop(v); refreshPreviewAndChip(); })
+                .syncer(() -> prefs.getDeckBackdrop()));
+        keyStudioSyncers.add(addToggleRow(deckFxCard, "Reactive Energy Field & Sparks",
+                "Zero-alloc shockwave rings & micro-sparks on every keystroke and swipe",
+                prefs.isDeckReactiveFx(), t, true,
+                v -> { prefs.setDeckReactiveFx(v); refreshPreviewAndChip(); }, () -> prefs.isDeckReactiveFx()));
+        keyStudioSyncers.add(addToggleRow(deckFxCard, "Kinetic Cadence Laser Rail",
+                "Live velocity-reactive plasma gauge across the top command strip",
+                prefs.isCadenceRailEnabled(), t, false,
+                v -> { prefs.setCadenceRailEnabled(v); refreshPreviewAndChip(); }, () -> prefs.isCadenceRailEnabled()));
+        root.addView(deckFxCard);
+
+        // ── A3: motion ──
+        addSectionHeader(root, "Motion & Animations", t);
+        LinearLayout motionCard = makeCardContainer(t);
+        keyStudioSyncers.add(addToggleRow(motionCard, "Animations",
+                "Master switch for every effect. Also follows Android's animation scale (0 = off)",
+                prefs.isMotionMaster(), t, true,
+                v -> { prefs.setMotionMaster(v); refreshPreviewAndChip(); }, () -> prefs.isMotionMaster()));
+        keyStudioSyncers.add(addChoiceRow(motionCard, "Key Impact Effect", RedlineMotion.IMPACT_FX,
+                prefs.getMotionImpactFx(), t, true,
+                v -> { prefs.setMotionImpactFx(v); refreshPreviewAndChip(); })
+                .syncer(() -> prefs.getMotionImpactFx()));
+        keyStudioSyncers.add(addSliderRow(motionCard, "Effect Intensity", prefs.getMotionIntensity(), 0, 100, "%", t,
+                false, v -> { prefs.setMotionIntensity(v); refreshPreviewAndChip(); }, () -> prefs.getMotionIntensity()));
+        addDivider(motionCard, t);
+        keyStudioSyncers.add(addToggleRow(motionCard, "Combo Heat",
+                "Typing fast builds a rising ember glow and a combo counter",
+                prefs.isMotionComboHeat(), t, true,
+                v -> { prefs.setMotionComboHeat(v); refreshPreviewAndChip(); }, () -> prefs.isMotionComboHeat()));
+        keyStudioSyncers.add(addToggleRow(motionCard, "Neon Swipe Afterimage",
+                "Glide-typing leaves a fading neon trail",
+                prefs.isMotionSwipeTrail(), t, true,
+                v -> { prefs.setMotionSwipeTrail(v); refreshPreviewAndChip(); }, () -> prefs.isMotionSwipeTrail()));
+        keyStudioSyncers.add(addToggleRow(motionCard, "Springy Key Preview",
+                "Key bubble springs in and pops out on release",
+                prefs.isMotionPreviewSpring(), t, true,
+                v -> { prefs.setMotionPreviewSpring(v); refreshPreviewAndChip(); }, () -> prefs.isMotionPreviewSpring()));
+        keyStudioSyncers.add(addToggleRow(motionCard, "Panel Transitions",
+                "Panels slide and fade in; toolbar icons arrive one after another",
+                prefs.isMotionPanels(), t, true,
+                v -> { prefs.setMotionPanels(v); refreshPreviewAndChip(); }, () -> prefs.isMotionPanels()));
+        keyStudioSyncers.add(addToggleRow(motionCard, "Suggestion Motion",
+                "New suggestions slide in; a picked word floats up",
+                prefs.isMotionSuggestions(), t, true,
+                v -> { prefs.setMotionSuggestions(v); refreshPreviewAndChip(); }, () -> prefs.isMotionSuggestions()));
+        keyStudioSyncers.add(addSliderRow(motionCard, "Backdrop Intensity", prefs.getAmbientIntensity(), 0, 100, "%", t,
+                false, v -> { prefs.setAmbientIntensity(v); refreshPreviewAndChip(); }, () -> prefs.getAmbientIntensity()));
+        addDivider(motionCard, t);
+        keyStudioSyncers.add(addChoiceRow(motionCard, "Backdrop Frame Rate", RedlineMotion.FPS_CAPS,
+                prefs.getAmbientFpsIndex(), t, false,
+                v -> { prefs.setAmbientFpsIndex(v); refreshPreviewAndChip(); })
+                .syncer(() -> prefs.getAmbientFpsIndex()));
+        root.addView(motionCard);
+        // ── end A3: motion ──
 
         // Ambient FX & Reset
         addSectionHeader(root, "Effects & Reset", t);
@@ -1138,7 +1509,7 @@ public final class RedlineSettingsActivity extends Activity {
     }
 
     private void restylePresetChips() {
-        RedlineTheme t = prefs.getResolvedTheme(this);
+        RedlineTheme t = chromeTheme();
         for (int i = 0; i < presetChipViews.size(); i++) {
             TextView chip = presetChipViews.get(i);
             boolean sel = (i == activePresetChip);
@@ -1182,10 +1553,29 @@ public final class RedlineSettingsActivity extends Activity {
         root.addView(themeGrid);
         renderThemeCards();
 
+        // ── A1: top bar style + custom accent ──
+        addSectionHeader(root, "Top Bar & Custom Accent", t);
+        LinearLayout a1Card = makeCardContainer(t);
+        addChoiceRow(a1Card, "Top bar style", RedlineTheme.TOP_BAR_STYLES, prefs.getTopBarStyle(), t, true,
+                v -> { prefs.setTopBarStyle(v); onThemeChangedInPlace(); });
+        addSliderRow(a1Card, "Custom accent hue", prefs.getCustomAccentHue(), 0, 359, "°", t, false,
+                val -> { prefs.setCustomAccentHue(val); onA1CustomAccentChanged(); }, null);
+        addSliderRow(a1Card, "Custom background tint", prefs.getCustomBgTint(), 0, 100, "%", t, false,
+                val -> { prefs.setCustomBgTint(val); onA1CustomAccentChanged(); }, null);
+        addActionRow(a1Card, "Apply custom accent theme", "USE", t, false, v -> {
+            prefs.setThemeId(RedlineTheme.CUSTOM_ID);
+            onThemeChangedInPlace();
+        });
+        LinearLayout.LayoutParams a1p = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        a1p.bottomMargin = px(8);
+        root.addView(a1Card, a1p);
+        // ── end A1 ──
+
         // Font Studio
         addSectionHeader(root, "Font Studio", t);
         LinearLayout fontTuneCard = makeCardContainer(t);
-        addSliderRow(fontTuneCard, "Key Font Size", prefs.getFontScalePct(), 80, 135, "%", t, true,
+        addSliderRow(fontTuneCard, "Key Font Size", prefs.getFontScalePct(), 60, 160, "%", t, true,
                 val -> { prefs.setFontScalePct(val); refreshPreviewAndChip(); }, null);
         addDivider(fontTuneCard, t);
         addChoiceRow(fontTuneCard, "Key Weight", new String[]{"Regular", "Bold", "Thick Bold"},
@@ -1220,13 +1610,23 @@ public final class RedlineSettingsActivity extends Activity {
         renderDevBarSection();
     }
 
+    // ── A1: custom accent edits re-theme everything only when the custom theme is active ──
+    private void onA1CustomAccentChanged() {
+        if (RedlineTheme.CUSTOM_ID.equals(prefs.getTheme().id)) {
+            onThemeChangedInPlace();
+        } else {
+            renderThemeCards();
+        }
+    }
+    // ── end A1 ──
+
     private void renderThemeCards() {
         if (themeGrid == null) return;
         themeGrid.removeAllViews();
         RedlineTheme active = prefs.getResolvedTheme(this);
 
         for (RedlineTheme rawItem : RedlineTheme.ALL) {
-            RedlineTheme item = RedlineTheme.resolve(this, rawItem.id);
+            RedlineTheme item = prefs.resolveThemePreview(this, rawItem.id); // A1: custom accent aware
             boolean selected = item.id.equals(active.id);
             LinearLayout row = new LinearLayout(this);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -1284,7 +1684,7 @@ public final class RedlineSettingsActivity extends Activity {
         if (fontGrid == null) return;
         fontGrid.removeAllViews();
         final int gen = ++fontRenderGeneration;
-        RedlineTheme t = prefs.getResolvedTheme(this);
+        RedlineTheme t = chromeTheme();
         boolean hasCustom = RedlineFonts.hasCustomFont(this);
         String activeId = prefs.getFontId();
         if (RedlineFonts.ID_CUSTOM.equals(activeId) && !hasCustom) {
@@ -1403,7 +1803,7 @@ public final class RedlineSettingsActivity extends Activity {
     private void renderDevBarSection() {
         if (devBarHost == null) return;
         devBarHost.removeAllViews();
-        RedlineTheme t = prefs.getResolvedTheme(this);
+        RedlineTheme t = chromeTheme();
 
         boolean hasCustomFile = RedlineFonts.hasDevBarFont(this);
         String devSel = prefs.getDevBarFont();
@@ -1505,6 +1905,8 @@ public final class RedlineSettingsActivity extends Activity {
                 prefs.isIncognitoAlways(), t, false, prefs::setIncognitoAlways);
         root.addView(smartCard);
 
+        buildVocabSection(root, t); // ── A5: vocab ──
+
         // Layout & Shortcuts
         addSectionHeader(root, "Layout & Shortcuts", t);
         LinearLayout layoutCard = makeCardContainer(t);
@@ -1589,9 +1991,6 @@ public final class RedlineSettingsActivity extends Activity {
         addToggleRow(volCard, "Hold to Repeat",
                 "Keep the volume key held to repeat Space / Backspace / cursor",
                 prefs.isVolRepeat(), t, true, prefs::setVolRepeat);
-        addToggleRow(volCard, "Volume Keys in Arcade",
-                "While playing: Vol- = BURST / launch, Vol+ = pause",
-                prefs.isVolInGame(), t, false, prefs::setVolInGame);
         root.addView(volCard);
 
         // Quick Snippets Manager (Sanitized, capped, deduped!)
@@ -1632,7 +2031,39 @@ public final class RedlineSettingsActivity extends Activity {
         snipCard.addView(snippetContainer);
         root.addView(snipCard);
         renderSnippets();
+        buildMemorySection(root, t); // ── A6: memory ──
     }
+
+    // ── A6: memory ──────────────────────────────────────────────────────────────────────────
+    private TextView memoryStatsPill;
+
+    private void refreshMemoryStats() {
+        if (memoryStatsPill != null) memoryStatsPill.setText(RedlineMemoryUi.statsLine(this));
+    }
+
+    /** MEMORY rows: on/off, stats, browse/delete, expansions, forget, wipe, export/import (SAF). */
+    private void buildMemorySection(LinearLayout root, RedlineTheme t) {
+        final RedlineMemory mem = RedlineMemory.get(this);
+        addSectionHeader(root, "Memory", t);
+        LinearLayout card = makeCardContainer(t);
+        addToggleRow(card, "Super Memory",
+                "Learn your words, names, phrases & habits on this device only (never in passwords/incognito)",
+                mem.isEnabled(), t, true, mem::setEnabled);
+        memoryStatsPill = addActionRow(card, "Stats", RedlineMemoryUi.statsLine(this), t, true,
+                v -> RedlineMemoryUi.showStats(this));
+        addActionRow(card, "Learned words", "Browse", t, true, v -> RedlineMemoryUi.showBrowse(this, t));
+        addActionRow(card, "Text expansions", "Edit", t, true, v -> RedlineMemoryUi.showSnippets(this, t));
+        addActionRow(card, "Forget last hour", "Forget", t, true,
+                v -> RedlineMemoryUi.confirmForget(this, 3_600_000L, "last hour", this::refreshMemoryStats));
+        addActionRow(card, "Forget last day", "Forget", t, true,
+                v -> RedlineMemoryUi.confirmForget(this, 86_400_000L, "last day", this::refreshMemoryStats));
+        addActionRow(card, "Export to file", "Export", t, true, v -> RedlineMemoryUi.startExport(this));
+        addActionRow(card, "Import from file", "Import", t, true, v -> RedlineMemoryUi.startImport(this));
+        addActionRow(card, "Wipe all memory", "Wipe", t, false,
+                v -> RedlineMemoryUi.confirmWipe(this, this::refreshMemoryStats));
+        root.addView(card);
+    }
+    // ── end A6 ──────────────────────────────────────────────────────────────────────────────
 
     private void handleAddSnippet(EditText snipInput) {
         String raw = snipInput.getText() != null ? snipInput.getText().toString() : "";
@@ -1670,7 +2101,7 @@ public final class RedlineSettingsActivity extends Activity {
     private void renderSnippets() {
         if (snippetContainer == null) return;
         snippetContainer.removeAllViews();
-        RedlineTheme t = prefs.getResolvedTheme(this);
+        RedlineTheme t = chromeTheme();
         List<String> list = prefs.getSnippets();
         if (list.isEmpty()) {
             Button resetBtn = makeActionButton("Restore Default Snippets", t.specialKeyBg, t.primaryText, t.keyBorder);
@@ -1720,53 +2151,117 @@ public final class RedlineSettingsActivity extends Activity {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // TAB 4: ARCADE (Alien Overdrive Customization & Progress Reset)
-    // -------------------------------------------------------------------------
+    // ── A5: vocab ── Vocabulary & Blocked Words (offensive filter toggle + user blocklist editor)
+    private LinearLayout blockedContainer;
 
-    private void buildArcadeTab(LinearLayout root, RedlineTheme t) {
-        addSectionHeader(root, "Arcade · Alien Overdrive", t);
+    private void buildVocabSection(LinearLayout root, RedlineTheme t) {
+        addSectionHeader(root, "Vocabulary & Blocked Words", t);
         LinearLayout card = makeCardContainer(t);
-        addChoiceRow(card, "Difficulty", RedlinePrefs.ARCADE_DIFFICULTIES, prefs.getArcadeDifficulty(), t, true,
-                prefs::setArcadeDifficulty);
-        addChoiceRow(card, "Ship Paint", RedlinePrefs.ARCADE_PAINTS, prefs.getArcadePaint(), t, true,
-                prefs::setArcadePaint);
-        addChoiceRow(card, "Backdrop", RedlinePrefs.ARCADE_BACKDROPS, prefs.getArcadeBackdrop(), t, true,
-                prefs::setArcadeBackdrop);
-        addChoiceRow(card, "Firing Mode", RedlinePrefs.ARCADE_FIRE_MODES, prefs.getArcadeFireMode(), t, true,
-                prefs::setArcadeFireMode);
-        addSliderRow(card, "Boss Fight Every", prefs.getArcadeBossEvery(), 2, 6, " waves", t, false,
-                prefs::setArcadeBossEvery, null);
-        addDivider(card, t);
-        addSliderRow(card, "Starting Hull", prefs.getArcadeStartLives(), 1, 6, "", t, false,
-                prefs::setArcadeStartLives, null);
-        addDivider(card, t);
-        addSliderRow(card, "Game Speed", prefs.getArcadeSpeedPct(), 60, 140, "%", t, false,
-                prefs::setArcadeSpeedPct, null);
-        addDivider(card, t);
-        addSliderRow(card, "Particle Density", prefs.getArcadeParticles(), 0, 100, "%", t, false,
-                prefs::setArcadeParticles, null);
-        addDivider(card, t);
-        addToggleRow(card, "Screen Shake", "Shake on explosions, lasers and boss slams",
-                prefs.isArcadeShake(), t, true, prefs::setArcadeShake);
-        addToggleRow(card, "Game Sound Effects", "Lasers, explosions, boss alarms (uses key sound volume)",
-                prefs.isArcadeSfx(), t, true, prefs::setArcadeSfx);
-        addToggleRow(card, "Game Haptics", "Vibrate on kills, hits and pickups",
-                prefs.isArcadeHaptics(), t, true, prefs::setArcadeHaptics);
-        addToggleRow(card, "Score Popups", "Floating +points, CRIT and pickup labels",
-                prefs.isArcadeDamageNumbers(), t, true, prefs::setArcadeDamageNumbers);
-        addActionRow(card, "Reset Arcade Progress", "Wipe cores, hangar, rank", t, false,
-                v -> new AlertDialog.Builder(this, R.style.RedlineAlertDialogTheme)
-                        .setTitle("Reset arcade progress?")
-                        .setMessage("Cores, hangar upgrades, pilot rank, unlocked sectors and best scores will be wiped.")
-                        .setPositiveButton("Reset", (d, w) -> {
-                            RedlineArcadeGame.resetProgress(this);
-                            Toast.makeText(this, "Arcade progress reset.", Toast.LENGTH_SHORT).show();
-                        })
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .show());
+        addToggleRow(card, "Filter Offensive Words",
+                "Never suggest, autocorrect to, swipe or learn slurs & explicit words (built-in list)",
+                prefs.isOffensiveFilterEnabled(), t, true, prefs::setOffensiveFilterEnabled);
+
+        LinearLayout addRow = new LinearLayout(this);
+        addRow.setOrientation(LinearLayout.HORIZONTAL);
+        addRow.setGravity(Gravity.CENTER_VERTICAL);
+        addRow.setPadding(0, px(8), 0, px(10));
+
+        EditText input = new EditText(this);
+        input.setHint("Word to block (end with * to block a whole stem)");
+        input.setHintTextColor(mutedText(t, t.toolbarBg));
+        input.setTextColor(t.primaryText);
+        input.setTextSize(13.5f);
+        input.setSingleLine(true);
+        input.setPadding(px(10), px(8), px(10), px(8));
+        input.setBackground(makeInputBg(t));
+        LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        ip.setMarginEnd(px(8));
+        addRow.addView(input, ip);
+
+        Button addBtn = makeActionButton("Block", t.actionKeyBg, t.actionKeyText, t.accentPrimary);
+        addBtn.setOnClickListener(v -> {
+            String raw = input.getText() != null ? input.getText().toString() : "";
+            List<String> list = prefs.getBlockedWords();
+            int added = 0;
+            boolean invalid = false;
+            // Accept several words at once: "word1, word2 word3"
+            for (String part : raw.split("[,\\s]+")) {
+                if (part.isEmpty()) continue;
+                String n = RedlinePrefs.normalizeBlockedWord(part);
+                if (n.isEmpty()) {
+                    invalid = true;
+                } else if (!list.contains(n)) {
+                    list.add(n);
+                    added++;
+                }
+            }
+            if (added == 0) {
+                Toast.makeText(this, invalid ? "Use letters only (optionally ending in *)."
+                        : "Enter a word that isn't blocked yet.", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            prefs.setBlockedWords(list);
+            input.setText("");
+            renderBlockedWords();
+        });
+        addRow.addView(addBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        card.addView(addRow);
+
+        blockedContainer = new LinearLayout(this);
+        blockedContainer.setOrientation(LinearLayout.VERTICAL);
+        card.addView(blockedContainer);
         root.addView(card);
+        renderBlockedWords();
     }
+
+    private void renderBlockedWords() {
+        if (blockedContainer == null) return;
+        blockedContainer.removeAllViews();
+        RedlineTheme t = chromeTheme();
+        List<String> list = prefs.getBlockedWords();
+        if (list.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("No blocked words yet. Blocked words are never suggested, autocorrected to or learned.");
+            empty.setTextColor(mutedText(t, t.toolbarBg));
+            empty.setTextSize(12.5f);
+            empty.setPadding(px(4), px(2), px(4), px(6));
+            blockedContainer.addView(empty);
+            return;
+        }
+        for (String w : list) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(px(10), px(4), px(4), px(4));
+            row.setBackground(makeCardBg(t.deckBg, t.keyBorder, 4));
+
+            TextView tv = new TextView(this);
+            tv.setText(w);
+            tv.setTextColor(t.primaryText);
+            tv.setTextSize(13f);
+            row.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            Button del = makeActionButton("✕", t.specialKeyBg, t.primaryText, t.keyBorder);
+            del.setContentDescription("Unblock word: " + w);
+            del.setOnClickListener(v -> {
+                List<String> updated = prefs.getBlockedWords();
+                if (updated.remove(w)) {
+                    prefs.setBlockedWords(updated);
+                    renderBlockedWords();
+                }
+            });
+            LinearLayout.LayoutParams delParams = new LinearLayout.LayoutParams(px(44), ViewGroup.LayoutParams.WRAP_CONTENT);
+            delParams.setMarginStart(px(6));
+            row.addView(del, delParams);
+
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = px(5);
+            blockedContainer.addView(row, lp);
+        }
+    }
+    // ── end A5: vocab ──
 
     // -------------------------------------------------------------------------
     // Maintenance Actions (Clear Learned Dictionary / Reset All Settings)
@@ -1778,6 +2273,8 @@ public final class RedlineSettingsActivity extends Activity {
                 .setMessage(R.string.dialog_clear_dict_msg)
                 .setPositiveButton("Clear", (d, w) -> {
                     final Context appCtx = getApplicationContext();
+                    // live IME clears its in-memory copy too, else it re-saves the deleted words
+                    RedlineMemory.get(appCtx).notifyEngineClear();
                     if (bgExecutor != null && !bgExecutor.isShutdown()) {
                         bgExecutor.execute(() -> {
                             try {
@@ -1837,7 +2334,7 @@ public final class RedlineSettingsActivity extends Activity {
 
     private void updateMicButton() {
         if (micBtn == null) return;
-        RedlineTheme t = prefs.getResolvedTheme(this);
+        RedlineTheme t = chromeTheme();
         boolean granted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         if (granted) {
             micBtn.setText(R.string.action_mic_ready);
@@ -1913,7 +2410,7 @@ public final class RedlineSettingsActivity extends Activity {
             setupCollapsedBanner.setVisibility(showWizard ? View.GONE : View.VISIBLE);
         }
 
-        RedlineTheme t = prefs.getResolvedTheme(this);
+        RedlineTheme t = chromeTheme();
         styleWizardChip(step1Badge, enabled, !enabled, t);
         styleWizardChip(step2Badge, selected, enabled && !selected, t);
         styleWizardChip(step3Badge, selected && micReady, selected && !micReady, t);
@@ -1946,11 +2443,17 @@ public final class RedlineSettingsActivity extends Activity {
         private final TextView valuePill;
         private final String[] choices;
         private final int[] selection;
+        private final StudioUi.Segmented segmented;
 
         ChoiceRowHandle(TextView valuePill, String[] choices, int[] selection) {
+            this(valuePill, choices, selection, null);
+        }
+
+        ChoiceRowHandle(TextView valuePill, String[] choices, int[] selection, StudioUi.Segmented segmented) {
             this.valuePill = valuePill;
             this.choices = choices;
             this.selection = selection;
+            this.segmented = segmented;
         }
 
         Runnable syncer(IntSupplier supplier) {
@@ -1958,8 +2461,20 @@ public final class RedlineSettingsActivity extends Activity {
                 int clamped = clamp(supplier.get(), 0, choices.length - 1);
                 selection[0] = clamped;
                 valuePill.setText(choices[clamped]);
+                if (segmented != null) segmented.select(clamped, true);
             };
         }
+    }
+
+    /** 2–4 short options render as an inline segmented picker; longer lists open a dialog. */
+    private static boolean fitsSegmented(String[] choices) {
+        if (choices.length < 2 || choices.length > 4) return false;
+        int total = 0;
+        for (String s : choices) {
+            if (s == null || s.length() > 12) return false;
+            total += s.length();
+        }
+        return total <= 34;
     }
 
     private ChoiceRowHandle addChoiceRow(LinearLayout parent, String label, String[] choices, int current,
@@ -1967,6 +2482,31 @@ public final class RedlineSettingsActivity extends Activity {
         final String[] safeChoices = (choices != null && choices.length > 0) ? choices : new String[]{"Default"};
         int clamped = clamp(current, 0, safeChoices.length - 1);
         int[] selection = {clamped};
+        final SectionInfo sec = sectionFor(parent);
+
+        if (fitsSegmented(safeChoices)) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.VERTICAL);
+            row.setPadding(px(4), px(12), px(4), px(12));
+            row.addView(makeRowLabel(label, t));
+            // Detached pill keeps ChoiceRowHandle's text API alive for existing syncers.
+            TextView valuePill = makeValuePill(safeChoices[clamped], t);
+            StudioUi.Segmented seg = new StudioUi.Segmented(this, dp, label, safeChoices, clamped, index -> {
+                int safeIdx = clamp(index, 0, safeChoices.length - 1);
+                selection[0] = safeIdx;
+                valuePill.setText(safeChoices[safeIdx]);
+                commitAttributed(sec, () -> change.accept(safeIdx));
+            });
+            LinearLayout.LayoutParams segLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            segLp.topMargin = px(8);
+            row.addView(seg, segLp);
+            parent.addView(row, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            registerRow(sec, row, label + " " + TextUtils.join(" ", safeChoices));
+            if (dividerAfter) addDivider(parent, t);
+            return new ChoiceRowHandle(valuePill, safeChoices, selection, seg);
+        }
 
         LinearLayout row = makeTwoColumnRow(t);
         TextView titleTv = makeRowLabel(label, t);
@@ -1975,82 +2515,110 @@ public final class RedlineSettingsActivity extends Activity {
         TextView valuePill = makeValuePill(safeChoices[clamped], t);
         row.addView(valuePill);
         row.addView(makeChevron(t));
+        row.setContentDescription(label + ", " + safeChoices[clamped] + ". Double-tap to change.");
 
         row.setOnClickListener(v -> showChoices(label, safeChoices, selection[0], index -> {
             int safeIdx = clamp(index, 0, safeChoices.length - 1);
             selection[0] = safeIdx;
             valuePill.setText(safeChoices[safeIdx]);
-            change.accept(safeIdx);
+            row.setContentDescription(label + ", " + safeChoices[safeIdx] + ". Double-tap to change.");
+            commitAttributed(sec, () -> change.accept(safeIdx));
         }));
 
         parent.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        registerRow(sec, row, label + " " + TextUtils.join(" ", safeChoices));
         if (dividerAfter) addDivider(parent, t);
         return new ChoiceRowHandle(valuePill, safeChoices, selection);
     }
 
-    /** High-contrast color picker row: primary text label + bordered swatch dot + readable swatch name. */
+    /** Colour row: label + current name, then an inline swatch grid (48dp targets, glowing selection ring). */
     private Runnable addColorRow(LinearLayout parent, int slot, RedlineTheme t, boolean dividerAfter) {
         String label = RedlinePrefs.SKIN_COLOR_SLOTS[slot];
         int[] sel = {findSwatchIndex(prefs.getSkinColor(slot))};
-
+        final SectionInfo sec = sectionFor(parent);
         int swatchCount = Math.min(KeySkin.SWATCHES.length, KeySkin.SWATCH_NAMES.length);
-        CharSequence[] dialogItems = new CharSequence[swatchCount];
-        for (int i = 0; i < swatchCount; i++) {
-            if (KeySkin.SWATCHES[i] == 0) {
-                dialogItems[i] = KeySkin.SWATCH_NAMES[i];
-            } else {
-                SpannableString sp = new SpannableString("⬤  " + KeySkin.SWATCH_NAMES[i]);
-                // Keep dark swatches visible against dark AlertDialog surface by ensuring bullet visibility
-                int dotColor = RedlineTheme.ensureContrast(KeySkin.SWATCHES[i], 0xFF16070B, 2.2);
-                sp.setSpan(new ForegroundColorSpan(dotColor), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                dialogItems[i] = sp;
-            }
-        }
 
-        LinearLayout row = makeTwoColumnRow(t);
-        TextView titleTv = makeRowLabel(label, t);
-        row.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
+        row.setPadding(px(4), px(12), px(4), px(8));
 
-        View swatchDot = new View(this);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(px(16), px(16));
-        dotLp.setMarginEnd(px(8));
-        row.addView(swatchDot, dotLp);
-
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(makeRowLabel(label, t), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         TextView valuePill = makeValuePill("", t);
-        row.addView(valuePill);
-        row.addView(makeChevron(t));
+        top.addView(valuePill);
+        row.addView(top);
+
+        HorizontalScrollView strip = new HorizontalScrollView(this);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setClipToPadding(false);
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.HORIZONTAL);
+        grid.setPadding(0, px(8), 0, 0);
+        final View[] cells = new View[swatchCount];
 
         Runnable syncVisual = () -> {
             int idx = clamp(findSwatchIndex(prefs.getSkinColor(slot)), 0, swatchCount - 1);
             sel[0] = idx;
-            int col = KeySkin.SWATCHES[idx];
             valuePill.setText(KeySkin.SWATCH_NAMES[idx]);
-            if (col == 0) {
-                swatchDot.setBackground(makeCircleSwatch(t.keyBg, t.accentPrimary));
-            } else {
-                int ring = RedlineTheme.ensureContrast(t.primaryText, t.keyBg, 4.5);
-                swatchDot.setBackground(makeCircleSwatch(col, RedlineTheme.withAlpha(ring, 180)));
+            for (int i = 0; i < swatchCount; i++) {
+                if (cells[i] == null) continue;
+                boolean on = i == idx;
+                int col = KeySkin.SWATCHES[i];
+                GradientDrawable d = new GradientDrawable();
+                d.setShape(GradientDrawable.OVAL);
+                d.setColor(col == 0 ? StudioUi.SURFACE_HI : col);
+                if (on) {
+                    d.setStroke(px(3), StudioUi.CRIMSON_HI);
+                } else if (col == 0) {
+                    d.setStroke(Math.max(1, px(1)), StudioUi.MUTED, px(3), px(3));
+                } else {
+                    d.setStroke(Math.max(1, px(1)), RedlineTheme.withAlpha(StudioUi.PINK, 110));
+                }
+                cells[i].setBackground(d);
+                cells[i].setScaleX(on ? 1.12f : 1f);
+                cells[i].setScaleY(on ? 1.12f : 1f);
+                cells[i].setContentDescription(label + ": " + KeySkin.SWATCH_NAMES[i] + (on ? ", selected" : ""));
+                cells[i].setSelected(on);
             }
         };
-        syncVisual.run();
 
-        row.setOnClickListener(v -> new AlertDialog.Builder(this, R.style.RedlineAlertDialogTheme)
-                .setTitle(label)
-                .setSingleChoiceItems(dialogItems, sel[0], (d, index) -> {
-                    d.dismiss();
-                    int safeIdx = clamp(index, 0, swatchCount - 1);
-                    prefs.setSkinColor(slot, KeySkin.SWATCHES[safeIdx]);
-                    syncVisual.run();
-                    refreshPreviewAndChip();
-                })
-                .setNegativeButton(android.R.string.cancel, null)
-                .show());
+        for (int i = 0; i < swatchCount; i++) {
+            final int idx = i;
+            View cell = new View(this);
+            cell.setFocusable(true);
+            cell.setClickable(true);
+            cell.setOnClickListener(v -> {
+                prefsSetSkinColorAttributed(sec, slot, KeySkin.SWATCHES[idx]);
+                syncVisual.run();
+                v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+            });
+            StudioUi.attachPress(cell, 0.88f);
+            // 34dp disc inside a 48dp touch cell
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(px(34), px(34));
+            lp.setMargins(px(7), px(7), px(7), px(7));
+            grid.addView(cell, lp);
+            cells[i] = cell;
+        }
+        strip.addView(grid);
+        row.addView(strip);
+        syncVisual.run();
+        strip.post(() -> {
+            View c = cells[clamp(sel[0], 0, swatchCount - 1)];
+            if (c != null) strip.scrollTo(Math.max(0, c.getLeft() - px(48)), 0);
+        });
 
         parent.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        registerRow(sec, row, label + " colour color");
         if (dividerAfter) addDivider(parent, t);
         return syncVisual;
+    }
+
+    private void prefsSetSkinColorAttributed(SectionInfo sec, int slot, int color) {
+        commitAttributed(sec, () -> prefs.setSkinColor(slot, color));
     }
 
     private static int findSwatchIndex(int storedColor) {
@@ -2073,22 +2641,24 @@ public final class RedlineSettingsActivity extends Activity {
 
         parent.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        registerRow(sectionFor(parent), row, label + " " + pillText);
         if (dividerAfter) addDivider(parent, t);
         return valuePill;
     }
 
     /**
-     * Slider row that updates the value label smoothly during drag and commits SharedPreferences
-     * cleanly on onStopTrackingTouch() (with optional throttled live preview for KeySkinPreview).
+     * Slider row: custom neon slider (thick track, glowing thumb, live value bubble). Updates the value
+     * pill during drag and commits on release (with optional throttled live preview for KeySkinPreview).
      */
     private Runnable addSliderRow(LinearLayout parent, String label, int current, int min, int max,
                                   String unit, RedlineTheme t, boolean livePreviewDrag,
                                   IntConsumer onCommit, IntSupplier externalGetter) {
         int clamped = clamp(current, min, max);
+        final SectionInfo sec = sectionFor(parent);
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.setPadding(px(2), px(8), px(2), px(6));
+        row.setPadding(px(4), px(12), px(4), px(4));
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -2097,16 +2667,16 @@ public final class RedlineSettingsActivity extends Activity {
         top.addView(tv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         TextView valTv = makeValuePill(clamped + unit, t);
+        valTv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         top.addView(valTv);
         row.addView(top);
 
-        SeekBar bar = new SeekBar(this);
+        StudioUi.NeonSlider bar = new StudioUi.NeonSlider(this, dp);
+        bar.setValueFormat(min, unit);
         bar.setContentDescription(label);
         bar.setMax(max - min);
         bar.setProgress(clamped - min);
-        bar.setThumbTintList(ColorStateList.valueOf(t.accentPrimary));
-        bar.setProgressTintList(ColorStateList.valueOf(t.accentPrimary));
-        bar.setProgressBackgroundTintList(ColorStateList.valueOf(t.keyBorder));
+        final boolean ticks = (max - min) <= 40;
 
         final long[] lastDragWriteMs = {0L};
         final boolean[] programmatic = {false};
@@ -2115,11 +2685,15 @@ public final class RedlineSettingsActivity extends Activity {
             public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
                 int v = min + progress;
                 valTv.setText(v + unit);
+                if (Build.VERSION.SDK_INT >= 30) seekBar.setStateDescription(v + unit);
+                if (fromUser && ticks) {
+                    seekBar.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                }
                 if (fromUser && !programmatic[0] && livePreviewDrag) {
                     long now = SystemClock.uptimeMillis();
                     if (now - lastDragWriteMs[0] >= DRAG_PREVIEW_THROTTLE_MS) {
                         lastDragWriteMs[0] = now;
-                        onCommit.accept(v);
+                        commitAttributed(sec, () -> onCommit.accept(v));
                     }
                 }
             }
@@ -2131,11 +2705,21 @@ public final class RedlineSettingsActivity extends Activity {
             public void onStopTrackingTouch(SeekBar seekBar) {
                 int v = min + seekBar.getProgress();
                 valTv.setText(v + unit);
-                onCommit.accept(v);
+                commitAttributed(sec, () -> onCommit.accept(v));
             }
         });
-        row.addView(bar);
-        parent.addView(row);
+        // Keyboard / TalkBack adjustments don't fire start/stop tracking: commit them on key-up.
+        bar.setOnKeyListener((v, keyCode, event) -> {
+            if (event.getAction() == android.view.KeyEvent.ACTION_UP) {
+                commitAttributed(sec, () -> onCommit.accept(min + bar.getProgress()));
+            }
+            return false;
+        });
+        row.addView(bar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        parent.addView(row, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        registerRow(sec, row, label);
 
         return () -> {
             if (externalGetter == null) return;
@@ -2155,10 +2739,12 @@ public final class RedlineSettingsActivity extends Activity {
     private Runnable addToggleRow(LinearLayout parent, String title, String subtitle, boolean checked,
                                   RedlineTheme t, boolean dividerAfter, BoolConsumer onChange,
                                   BoolSupplier externalGetter) {
+        final SectionInfo sec = sectionFor(parent);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(px(2), px(8), px(2), px(8));
+        row.setMinimumHeight(px(56));
+        row.setPadding(px(4), px(10), px(0), px(10));
         row.setBackground(makeRowRipple(t));
 
         LinearLayout texts = new LinearLayout(this);
@@ -2168,37 +2754,31 @@ public final class RedlineSettingsActivity extends Activity {
 
         TextView sub = new TextView(this);
         sub.setText(subtitle);
-        sub.setTextColor(mutedText(t, t.keyBg));
-        sub.setTextSize(12f);
-        texts.addView(sub);
+        sub.setTextColor(StudioUi.MUTED);
+        sub.setTextSize(12.5f);
+        sub.setLineSpacing(0f, 1.1f);
+        sub.setPadding(0, px(2), 0, 0);
+        if (subtitle != null && !subtitle.isEmpty()) texts.addView(sub);
 
         LinearLayout.LayoutParams textParams = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textParams.setMarginEnd(px(12));
+        textParams.setMarginEnd(px(8));
         row.addView(texts, textParams);
 
-        Switch sw = new Switch(this);
+        StudioUi.SpringToggle sw = new StudioUi.SpringToggle(this, dp);
         sw.setChecked(checked);
         sw.setContentDescription(title);
-        sw.setMinHeight(px(48));
-        int[][] states = new int[][]{
-                new int[]{android.R.attr.state_checked},
-                new int[]{}
-        };
-        sw.setThumbTintList(new ColorStateList(states, new int[]{t.accentPrimary, mutedText(t, t.keyBg)}));
-        sw.setTrackTintList(new ColorStateList(states, new int[]{
-                RedlineTheme.withAlpha(t.accentPrimary, 128),
-                t.keyBorder
-        }));
         final boolean[] programmatic = {false};
         sw.setOnCheckedChangeListener((btn, isChecked) -> {
-            if (!programmatic[0]) onChange.accept(isChecked);
+            if (!programmatic[0]) commitAttributed(sec, () -> onChange.accept(isChecked));
         });
         row.addView(sw);
 
         row.setOnClickListener(v -> sw.toggle());
+        StudioUi.attachPress(row, 0.985f);
         parent.addView(row, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        registerRow(sec, row, title + " " + (subtitle == null ? "" : subtitle));
         if (dividerAfter) addDivider(parent, t);
 
         return () -> {
@@ -2230,17 +2810,19 @@ public final class RedlineSettingsActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setMinimumHeight(px(48));
-        row.setPadding(px(2), px(8), px(2), px(8));
+        row.setMinimumHeight(px(56));
+        row.setPadding(px(4), px(12), px(2), px(12));
         row.setBackground(makeRowRipple(t));
+        row.setFocusable(true);
+        StudioUi.attachPress(row, 0.985f);
         return row;
     }
 
     private TextView makeRowLabel(String label, RedlineTheme t) {
         TextView tv = new TextView(this);
         tv.setText(label);
-        tv.setTextColor(t.primaryText);
-        tv.setTextSize(14f);
+        tv.setTextColor(StudioUi.PINK);
+        tv.setTextSize(15f);
         tv.setTypeface(UI_MEDIUM);
         return tv;
     }
@@ -2248,86 +2830,324 @@ public final class RedlineSettingsActivity extends Activity {
     private TextView makeValuePill(String text, RedlineTheme t) {
         TextView pill = new TextView(this);
         pill.setText(text);
-        pill.setTextColor(readableAccent(t.accentSecondary, t.specialKeyBg));
-        pill.setTextSize(11.5f);
+        pill.setTextColor(StudioUi.VIOLET);
+        pill.setTextSize(12f);
         pill.setTypeface(MONO_BOLD);
         pill.setSingleLine(true);
         pill.setEllipsize(TextUtils.TruncateAt.END);
-        pill.setMaxWidth(px(150));
-        pill.setPadding(px(8), px(4), px(8), px(4));
-        pill.setBackground(makeCardBg(t.specialKeyBg, t.keyBorder, 4));
+        pill.setMaxWidth(px(160));
+        pill.setPadding(px(10), px(5), px(10), px(5));
+        pill.setBackground(StudioUi.pill(StudioUi.OBSIDIAN, RedlineTheme.withAlpha(StudioUi.VIOLET, 90), px(8), dp));
         return pill;
     }
 
     private TextView makeChevron(RedlineTheme t) {
         TextView ch = new TextView(this);
         ch.setText("›");
-        ch.setTextColor(mutedText(t, t.keyBg));
-        ch.setTextSize(17f);
-        ch.setPadding(px(6), 0, px(2), 0);
+        ch.setTextColor(StudioUi.CRIMSON);
+        ch.setTextSize(20f);
+        ch.setTypeface(MONO_BOLD);
+        ch.setPadding(px(8), 0, px(2), 0);
+        ch.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         return ch;
     }
 
     private void addDivider(LinearLayout parent, RedlineTheme t) {
         View d = new View(this);
-        d.setBackgroundColor(t.dividerColor);
-        parent.addView(d, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, px(1))));
+        d.setBackgroundColor(RedlineTheme.withAlpha(StudioUi.CRIMSON, 38));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, px(1)));
+        lp.setMarginStart(px(4));
+        lp.setMarginEnd(px(4));
+        parent.addView(d, lp);
+        dividerViews.add(d);
     }
 
     private void addSectionHeader(LinearLayout parent, String text, RedlineTheme t) {
+        addSectionHeader(parent, text, t, null);
+    }
+
+    /**
+     * Bold section header: crimson index, tracked caps title, hairline rule and a "reset section" button.
+     * Every row added after this header (via the row helpers) is searchable and its preference keys are
+     * tracked so the reset button restores exactly what the user changed here.
+     */
+    private void addSectionHeader(LinearLayout parent, String text, RedlineTheme t, Runnable extraReset) {
+        SectionInfo sec = new SectionInfo(text, extraReset);
+        currentSection = sec;
+        if (buildingTab >= 0 && buildingTab < TAB_COUNT) tabSections.get(buildingTab).add(sec);
+        int index = (buildingTab >= 0 && buildingTab < TAB_COUNT) ? tabSections.get(buildingTab).size() : 1;
+
         LinearLayout heading = new LinearLayout(this);
         heading.setGravity(Gravity.CENTER_VERTICAL);
-        heading.setPadding(0, px(16), 0, px(7));
+        heading.setPadding(px(2), px(24), 0, px(8));
 
-        View marker = new View(this);
-        marker.setBackgroundColor(t.accentPrimary);
-        LinearLayout.LayoutParams markerParams = new LinearLayout.LayoutParams(px(10), px(3));
-        markerParams.setMarginEnd(px(8));
-        heading.addView(marker, markerParams);
+        TextView num = new TextView(this);
+        num.setText(String.format(Locale.US, "%02d", index));
+        num.setTextColor(StudioUi.CRIMSON);
+        num.setTextSize(12f);
+        num.setTypeface(MONO_BOLD);
+        num.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        LinearLayout.LayoutParams numLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        numLp.setMarginEnd(px(8));
+        heading.addView(num, numLp);
 
         TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextColor(t.primaryText);
-        tv.setTextSize(15f);
-        tv.setTypeface(UI_MEDIUM);
+        tv.setText(text.toUpperCase(Locale.US));
+        tv.setContentDescription(text);
+        tv.setTextColor(StudioUi.PINK);
+        tv.setTextSize(13.5f);
+        tv.setLetterSpacing(0.12f);
+        tv.setTypeface(Typeface.create("sans-serif-black", Typeface.NORMAL));
+        tv.setSingleLine(true);
+        tv.setEllipsize(TextUtils.TruncateAt.END);
         if (Build.VERSION.SDK_INT >= 28) tv.setAccessibilityHeading(true);
-        heading.addView(tv);
+        heading.addView(tv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        View rule = new View(this);
+        rule.setBackground(new android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{RedlineTheme.withAlpha(StudioUi.CRIMSON, 150), RedlineTheme.withAlpha(StudioUi.CRIMSON, 0)}));
+        LinearLayout.LayoutParams ruleLp = new LinearLayout.LayoutParams(0, Math.max(1, px(1)), 1f);
+        ruleLp.setMarginStart(px(12));
+        ruleLp.setMarginEnd(px(8));
+        heading.addView(rule, ruleLp);
+
+        TextView reset = new TextView(this);
+        reset.setText("↺ RESET");
+        reset.setTextColor(StudioUi.MUTED);
+        reset.setTextSize(11f);
+        reset.setTypeface(MONO_BOLD);
+        reset.setGravity(Gravity.CENTER);
+        reset.setMinHeight(px(48));
+        reset.setMinWidth(px(48));
+        reset.setPadding(px(10), 0, px(10), 0);
+        reset.setContentDescription("Reset " + text + " section to defaults");
+        reset.setBackground(makeInteractiveBg(StudioUi.OBSIDIAN, RedlineTheme.withAlpha(StudioUi.CRIMSON, 70),
+                StudioUi.CRIMSON, 12));
+        reset.setOnClickListener(v -> confirmResetSection(sec));
+        StudioUi.attachPress(reset, 0.92f);
+        heading.addView(reset, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        sec.header = heading;
         parent.addView(heading);
     }
 
     private LinearLayout makeCardContainer(RedlineTheme t) {
         LinearLayout ll = new LinearLayout(this);
         ll.setOrientation(LinearLayout.VERTICAL);
-        ll.setPadding(px(12), px(6), px(12), px(6));
-        ll.setBackground(makeCardBg(t.keyBg, t.keyBorder, 6));
+        int in = Math.round(StudioUi.GlowCard.inset(dp));
+        ll.setPadding(px(14) + in, px(6) + in, px(14) + in, px(6) + in);
+        ll.setBackground(new StudioUi.GlowCard(dp, StudioUi.SURFACE, StudioUi.HAIRLINE, StudioUi.CRIMSON, false));
+        if (currentSection != null) {
+            currentSection.cards.add(ll);
+            cardSections.put(ll, currentSection);
+        }
         return ll;
     }
 
     private Button makeActionButton(String label, int bg, int fg, int stroke) {
         Button b = new Button(this);
         b.setText(label);
-        b.setTextColor(fg);
-        b.setTextSize(13f);
-        b.setTypeface(UI_MEDIUM);
+        b.setTextColor(RedlineTheme.ensureContrast(fg, bg, 4.5));
+        b.setTextSize(13.5f);
+        b.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        b.setLetterSpacing(0.03f);
         b.setStateListAnimator(null);
-        b.setMinHeight(px(46));
-        b.setMinimumWidth(px(44));
-        b.setPadding(px(10), px(8), px(10), px(8));
-        b.setBackground(makeInteractiveBg(bg, stroke, fg, 5));
+        b.setMinHeight(px(48));
+        b.setMinimumWidth(px(48));
+        b.setPadding(px(16), px(12), px(16), px(12));
+        b.setBackground(makeInteractiveBg(bg, stroke, fg, 12));
         b.setAllCaps(false);
+        StudioUi.attachPress(b, 0.95f);
         return b;
     }
 
     private TextView activeTag(RedlineTheme theme) {
         TextView tag = new TextView(this);
-        tag.setText("ACTIVE");
-        tag.setTextColor(theme.actionKeyText);
-        tag.setTextSize(10f);
+        tag.setText("● ACTIVE");
+        tag.setTextColor(StudioUi.PINK);
+        tag.setTextSize(10.5f);
         tag.setTypeface(MONO_BOLD);
-        tag.setPadding(px(7), px(3), px(7), px(3));
-        tag.setBackground(makeCardBg(theme.actionKeyBg, theme.accentPrimary, 4));
+        tag.setLetterSpacing(0.08f);
+        tag.setPadding(px(9), px(5), px(9), px(5));
+        tag.setBackground(StudioUi.pill(StudioUi.CRIMSON_DEEP, StudioUi.CRIMSON_HI, px(10), dp));
         return tag;
+    }
+
+    // -------------------------------------------------------------------------
+    // Section registry: search filter, per-section reset, live-preview attribution
+    // -------------------------------------------------------------------------
+
+    private static final class SectionInfo {
+        final String title;
+        final Runnable extraReset;
+        View header;
+        final List<View> cards = new ArrayList<>();
+        final List<View> rows = new ArrayList<>();
+        final List<String> rowText = new ArrayList<>();
+
+        SectionInfo(String title, Runnable extraReset) {
+            this.title = title;
+            this.extraReset = extraReset;
+        }
+    }
+
+    private SectionInfo sectionFor(View parent) {
+        SectionInfo s = cardSections.get(parent);
+        return s != null ? s : currentSection;
+    }
+
+    private void registerRow(SectionInfo sec, View row, String text) {
+        if (sec == null) return;
+        sec.rows.add(row);
+        sec.rowText.add(text == null ? "" : text.toLowerCase(Locale.US));
+    }
+
+    /** Runs a setting change, attributing any preference keys it writes to the section; refreshes the hero preview. */
+    private void commitAttributed(SectionInfo sec, Runnable change) {
+        attributingSection = sec;
+        try {
+            change.run();
+        } finally {
+            attributingSection = null;
+            lastAttributedSection = sec;
+            lastAttributedMs = SystemClock.uptimeMillis();
+        }
+        schedulePreviewRefresh();
+    }
+
+    private final Runnable previewRefreshRunnable = () -> {
+        if (isFinishing() || isDestroyed()) return;
+        refreshPreviewAndChip();
+    };
+
+    private void schedulePreviewRefresh() {
+        if (rootShell == null) return;
+        rootShell.removeCallbacks(previewRefreshRunnable);
+        rootShell.postDelayed(previewRefreshRunnable, 24L);
+    }
+
+    private final android.content.SharedPreferences.OnSharedPreferenceChangeListener studioPrefListener =
+            (sp, key) -> {
+                if (key == null) return;
+                SectionInfo s = attributingSection;
+                if (s == null && SystemClock.uptimeMillis() - lastAttributedMs < 400L) s = lastAttributedSection;
+                if (s == null || studioUiPrefs == null) return;
+                String k = "sec_" + s.title;
+                java.util.Set<String> cur = new java.util.HashSet<>(
+                        studioUiPrefs.getStringSet(k, java.util.Collections.<String>emptySet()));
+                if (cur.add(key)) studioUiPrefs.edit().putStringSet(k, cur).apply();
+            };
+
+    private void confirmResetSection(SectionInfo sec) {
+        java.util.Set<String> stored = studioUiPrefs != null
+                ? studioUiPrefs.getStringSet("sec_" + sec.title, null) : null;
+        final List<String> keys = stored != null ? new ArrayList<>(stored) : new ArrayList<>();
+        if (keys.isEmpty() && sec.extraReset == null) {
+            Toast.makeText(this, sec.title + " is already at its defaults.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String msg = keys.isEmpty()
+                ? "Restore this section to its defaults?"
+                : "Restore the " + keys.size() + (keys.size() == 1 ? " setting" : " settings")
+                        + " you changed here to defaults?";
+        new AlertDialog.Builder(this, R.style.RedlineAlertDialogTheme)
+                .setTitle("Reset " + sec.title)
+                .setMessage(msg)
+                .setPositiveButton("Reset", (d, w) -> {
+                    prefs.resetKeys(keys);
+                    if (studioUiPrefs != null) studioUiPrefs.edit().remove("sec_" + sec.title).apply();
+                    if (sec.extraReset != null) sec.extraReset.run();
+                    onThemeChangedInPlace();
+                    Toast.makeText(this, sec.title + " reset.", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void hideForSearch(View v) {
+        if (v == null) return;
+        if (!searchSavedVis.containsKey(v)) searchSavedVis.put(v, v.getVisibility());
+        v.setVisibility(View.GONE);
+    }
+
+    private void showForSearch(View v) {
+        if (v == null) return;
+        if (!searchSavedVis.containsKey(v)) searchSavedVis.put(v, v.getVisibility());
+        v.setVisibility(View.VISIBLE);
+    }
+
+    /** Filters every tab's sections/rows by query; an empty query restores the normal single-tab view. */
+    private void applySearch(String raw) {
+        String q = raw == null ? "" : raw.trim().toLowerCase(Locale.US);
+        if (q.isEmpty()) {
+            if (!searchActive) return;
+            searchActive = false;
+            for (java.util.Map.Entry<View, Integer> e : searchSavedVis.entrySet()) {
+                e.getKey().setVisibility(e.getValue());
+            }
+            searchSavedVis.clear();
+            if (searchEmptyView != null) searchEmptyView.setVisibility(View.GONE);
+            if (tabStrip != null) tabStrip.setDimmed(false);
+            selectTab(activeTab, false);
+            return;
+        }
+        if (!searchActive && contentScroll != null) tabScrollY[activeTab] = contentScroll.getScrollY();
+        searchActive = true;
+        if (tabStrip != null) tabStrip.setDimmed(true);
+        int hits = 0;
+        for (int i = 0; i < TAB_COUNT; i++) {
+            if (!tabBuilt[i] || tabDirty[i]) {
+                int saveBuilding = buildingTab;
+                populateTab(i);
+                buildingTab = saveBuilding;
+                tabBuilt[i] = true;
+                tabDirty[i] = false;
+            }
+            LinearLayout page = tabContainers[i];
+            showForSearch(page);
+            for (int c = 0; c < page.getChildCount(); c++) hideForSearch(page.getChildAt(c));
+            for (SectionInfo s : tabSections.get(i)) {
+                boolean headerHit = s.title.toLowerCase(Locale.US).contains(q);
+                boolean any = false;
+                for (int r = 0; r < s.rows.size(); r++) {
+                    boolean hit = headerHit || s.rowText.get(r).contains(q);
+                    if (hit) {
+                        showForSearch(s.rows.get(r));
+                        any = true;
+                        hits++;
+                    } else {
+                        hideForSearch(s.rows.get(r));
+                    }
+                }
+                if (headerHit && s.rows.isEmpty()) {
+                    any = true;
+                    hits++;
+                }
+                if (any) {
+                    showForSearch(s.header);
+                    for (View card : s.cards) {
+                        showForSearch(card);
+                        if (card instanceof ViewGroup && !headerHit) {
+                            ViewGroup g = (ViewGroup) card;
+                            for (int k = 0; k < g.getChildCount(); k++) {
+                                View ch = g.getChildAt(k);
+                                if (dividerViews.contains(ch)) hideForSearch(ch);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (searchEmptyView != null) {
+            searchEmptyView.setText("No settings match “" + raw.trim() + "”");
+            searchEmptyView.setVisibility(hits == 0 ? View.VISIBLE : View.GONE);
+        }
+        if (contentScroll != null) contentScroll.scrollTo(0, 0);
     }
 
     private Drawable makeRowRipple(RedlineTheme t) {
@@ -2386,6 +3206,87 @@ public final class RedlineSettingsActivity extends Activity {
     }
 
     @SuppressWarnings("deprecation")
+    private static final class ChamferCardDrawable extends Drawable {
+        private final RedlineTheme theme;
+        private final int cut;
+        private final float strokeWidth;
+        private final boolean accentRail;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path frame = new Path();
+        private int alpha = 255;
+
+        ChamferCardDrawable(RedlineTheme theme, int cut, float strokeWidth, boolean accentRail) {
+            this.theme = theme;
+            this.cut = cut;
+            this.strokeWidth = strokeWidth;
+            this.accentRail = accentRail;
+        }
+
+        @Override
+        protected void onBoundsChange(Rect bounds) {
+            float half = strokeWidth * 0.5f;
+            float left = bounds.left + half;
+            float top = bounds.top + half;
+            float right = bounds.right - half;
+            float bottom = bounds.bottom - half;
+            float c = Math.min(cut, Math.min(bounds.width(), bounds.height()) * 0.25f);
+            frame.reset();
+            frame.moveTo(left, top);
+            frame.lineTo(right - c, top);
+            frame.lineTo(right, top + c);
+            frame.lineTo(right, bottom);
+            frame.lineTo(left + c * 0.6f, bottom);
+            frame.lineTo(left, bottom - c * 0.6f);
+            frame.close();
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            Rect b = getBounds();
+            if (b.isEmpty()) return;
+            paint.setShader(null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(theme.keyBg);
+            paint.setAlpha(alpha);
+            canvas.drawPath(frame, paint);
+
+            // Hairline top specular reflection
+            paint.setColor(RedlineTheme.withAlpha(0xFFFFFFFF, theme.isLight ? 72 : 24));
+            canvas.drawRect(b.left + strokeWidth, b.top + strokeWidth,
+                    Math.max(b.left + strokeWidth, b.right - cut), b.top + strokeWidth * 2f, paint);
+
+            if (accentRail) {
+                paint.setColor(RedlineTheme.withAlpha(theme.accentPrimary, alpha));
+                canvas.drawRect(b.left, b.top, b.left + Math.max(2f, strokeWidth * 2.2f),
+                        b.bottom - cut * 0.6f, paint);
+            }
+
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(strokeWidth);
+            paint.setColor(accentRail ? theme.accentPrimary : theme.keyBorder);
+            paint.setAlpha(accentRail ? Math.round(alpha * 0.65f) : alpha);
+            canvas.drawPath(frame, paint);
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            this.alpha = alpha;
+            invalidateSelf();
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter filter) {
+            paint.setColorFilter(filter);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
     private static final class MastheadBackground extends Drawable {
         private final RedlineTheme theme;
         private final int cut;
@@ -2393,6 +3294,8 @@ public final class RedlineSettingsActivity extends Activity {
         private final float strokeWidth;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Path frame = new Path();
+        private Shader bgShader;
+        private Shader railShader;
         private int alpha = 255;
 
         MastheadBackground(RedlineTheme theme, int cut, int unit, float strokeWidth) {
@@ -2416,33 +3319,67 @@ public final class RedlineSettingsActivity extends Activity {
             frame.lineTo(right - cut, bottom);
             frame.lineTo(left, bottom);
             frame.close();
+
+            int topShade = blend(theme.accentPrimary, theme.keyBg, theme.isLight ? 0.08f : 0.14f);
+            bgShader = new LinearGradient(bounds.left, bounds.top, bounds.right, bounds.bottom,
+                    new int[]{topShade, theme.keyBg, theme.toolbarBg},
+                    new float[]{0f, 0.55f, 1f}, Shader.TileMode.CLAMP);
+            railShader = new LinearGradient(bounds.left, bounds.top,
+                    bounds.left + Math.max(1f, bounds.width() * 0.52f), bounds.top,
+                    new int[]{theme.accentPrimary, theme.accentSecondary, theme.neonCore},
+                    new float[]{0f, 0.7f, 1f}, Shader.TileMode.CLAMP);
         }
 
         @Override
         public void draw(Canvas canvas) {
             Rect b = getBounds();
+            if (b.isEmpty()) return;
+
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(theme.keyBg);
+            paint.setShader(bgShader);
             paint.setAlpha(alpha);
             canvas.drawPath(frame, paint);
+            paint.setShader(null);
 
+            // Subtle aerospace telemetry grid micro-lines
             paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1f, strokeWidth * 0.7f));
+            paint.setColor(RedlineTheme.withAlpha(theme.accentPrimary, theme.isLight ? 16 : 24));
+            float step = Math.max(14f, unit * 9f);
+            for (float x = b.left + step; x < b.right - cut; x += step) {
+                canvas.drawLine(x, b.top + unit * 2, x, b.bottom - unit, paint);
+            }
+
+            // Outer chamfered bezel
             paint.setStrokeWidth(strokeWidth);
             paint.setColor(theme.keyBorder);
             paint.setAlpha(alpha);
             canvas.drawPath(frame, paint);
 
+            // Glowing multi-stop OMEGA laser top horizon rail
             paint.setStyle(Paint.Style.FILL);
-            paint.setColor(theme.accentPrimary);
+            paint.setShader(railShader);
             paint.setAlpha(alpha);
-            canvas.drawRect(b.left, b.top, b.left + b.width() * 0.30f, b.top + unit, paint);
+            canvas.drawRect(b.left, b.top, b.left + b.width() * 0.52f, b.top + unit * 1.4f, paint);
+            paint.setShader(null);
 
-            for (int index = 0; index < 3; index++) {
+            // Illuminated 4-LED telemetry cluster
+            for (int index = 0; index < 4; index++) {
                 float right = b.right - cut - index * unit * 3;
-                paint.setColor(index == 0 ? theme.accentSecondary : theme.keyBorder);
+                int ledCol = (index == 0) ? theme.accentSecondary
+                        : (index == 1 ? theme.accentPrimary : theme.keyBorder);
+                paint.setColor(ledCol);
                 paint.setAlpha(alpha);
                 canvas.drawRect(right - unit * 2, b.top + unit * 4, right, b.top + unit * 6, paint);
             }
+
+            // CNC bottom-right chamfer accent stroke
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(strokeWidth * 1.6f);
+            paint.setColor(theme.accentPrimary);
+            paint.setAlpha(Math.round(alpha * 0.85f));
+            canvas.drawLine(b.right - strokeWidth, b.bottom - cut,
+                    b.right - cut, b.bottom - strokeWidth, paint);
         }
 
         @Override

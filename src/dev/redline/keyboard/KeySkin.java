@@ -23,27 +23,32 @@ import java.util.Random;
 final class KeySkin {
     static final String[] SHAPES = {"Redline cut", "Rounded", "Capsule", "Sharp square", "Octagon",
             "Slanted", "Orb", "Tab top", "Crest", "Saturn hexagon", "Black cube", "Pixel step", "Coffin",
-            "Sigil notch", "Shield", "Apex squircle"};
+            "Sigil notch", "Shield", "Apex squircle", "Cyber chamfer", "Tactical notch", "Diamond prism"};
     static final String[] TEXTURES = {"Solid", "Gloss", "Gradient", "Carbon fiber", "Brushed metal",
             "Scanlines", "Dot mesh", "Grain", "Frosted glass", "Holographic", "Ember", "Ectoplasm",
             "Saturn rings", "Cube facets", "Pixel dither", "Hex lattice", "Void core",
-            "Liquid glass", "Anodized alloy", "OLED rimlight"};
+            "Liquid glass", "Anodized alloy", "OLED rimlight",
+            "Prism glass", "Obsidian circuit", "Quantum weave", "Plasma core", "Living slime"};
     static final String[] SHADOWS = {"None", "Flat edge", "Soft drop", "Long shadow", "3D keycap",
             "Neon halo", "Floating", "Inner carve", "Sculpted PBT"};
     static final String[] PRESS_FX = {"Discharge", "Spirit ripple", "Flash", "Sink only", "Soul burst", "Ring pulse", "Glitch",
-            "Pixel shatter", "Cube implode"};
+            "Pixel shatter", "Cube implode", "Shockwave", "Chromatic split", "Arc bolt",
+            "Sigil flash", "Slime splat"}; // A3: motion + Slime FX
 
     static final int SH_CUT = 0, SH_ROUND = 1, SH_CAPSULE = 2, SH_SQUARE = 3, SH_OCTAGON = 4, SH_SLANT = 5,
             SH_ORB = 6, SH_TAB = 7, SH_CREST = 8, SH_HEX = 9, SH_CUBE = 10, SH_PIXEL = 11, SH_COFFIN = 12,
-            SH_NOTCH = 13, SH_SHIELD = 14, SH_SQUIRCLE = 15;
+            SH_NOTCH = 13, SH_SHIELD = 14, SH_SQUIRCLE = 15, SH_BEVEL_PRO = 16, SH_PILL_NOTCH = 17, SH_PRISM = 18;
     static final int TX_SOLID = 0, TX_GLOSS = 1, TX_GRADIENT = 2, TX_CARBON = 3, TX_BRUSHED = 4, TX_SCAN = 5,
             TX_DOTS = 6, TX_GRAIN = 7, TX_GLASS = 8, TX_HOLO = 9, TX_EMBER = 10, TX_ECTO = 11,
             TX_RINGS = 12, TX_FACETS = 13, TX_DITHER = 14, TX_HEXNET = 15, TX_VOID = 16,
-            TX_LIQUID_GLASS = 17, TX_ANODIZED = 18, TX_RIMLIGHT = 19;
+            TX_LIQUID_GLASS = 17, TX_ANODIZED = 18, TX_RIMLIGHT = 19,
+            TX_PRISM_GLASS = 20, TX_OBSIDIAN_CIRCUIT = 21, TX_QUANTUM_WEAVE = 22, TX_PLASMA_CORE = 23,
+            TX_SLIME = 24;
     static final int SD_NONE = 0, SD_FLAT = 1, SD_SOFT = 2, SD_LONG = 3, SD_3D = 4, SD_NEON = 5,
             SD_FLOAT = 6, SD_INNER = 7, SD_SCULPTED = 8;
     static final int FX_DISCHARGE = 0, FX_RIPPLE = 1, FX_FLASH = 2, FX_SINK = 3, FX_BURST = 4, FX_RING = 5, FX_GLITCH = 6,
-            FX_SHATTER = 7, FX_IMPLODE = 8;
+            FX_SHATTER = 7, FX_IMPLODE = 8, FX_SHOCKWAVE = 9, FX_PRISM_SPLIT = 10, FX_ARC_BOLT = 11,
+            FX_SIGIL = 12, FX_SLIME = 13; // A3: motion + Slime FX
 
     /** Swatches for the colour override pickers (0 = use theme). */
     static final int[] SWATCHES = {0, 0xFF000000, 0xFF0B0B10, 0xFF1A1A22, 0xFF2B2B36, 0xFF3D3D4C,
@@ -56,11 +61,17 @@ final class KeySkin {
             "Midnight", "Violet", "Deep violet", "Magenta", "Plum"};
 
     /** One-tap looks: shape, texture, amount, shadow, depth, gap, border, press fx, sweep. */
-    static final String[] PRESETS = {"Redline Classic", "Phantom Glass", "Ectoplasm Wraith", "Hellforge",
+    static final String[] PRESETS = {"Omega Sovereign", "Axiom Precision", "Reactor Core", "Quantum Stealth",
+            "Redline Classic", "Phantom Glass", "Ectoplasm Wraith", "Hellforge",
             "Holo Revenant", "Carbon Racer", "Obsidian Rune", "Neon Seance", "Bone Orbs", "Throne of Saturn",
             "Black Cube", "Arcade Pixel", "Crypt Coffin", "Enochian Sigil",
-            "Apex Liquid", "Machined Alloy", "OLED Rimlight", "Sculpted PBT", "Aegis Shield", "Void Singularity"};
+            "Apex Liquid", "Machined Alloy", "OLED Rimlight", "Sculpted PBT", "Aegis Shield", "Void Singularity",
+            "Toxic Slime"};
     private static final int[][] PRESET_VALUES = {
+            {SH_BEVEL_PRO, TX_PRISM_GLASS, 84, SD_NEON, 3, 2, 2, FX_SHOCKWAVE, 1},
+            {SH_SQUIRCLE, TX_OBSIDIAN_CIRCUIT, 78, SD_SCULPTED, 3, 1, 2, FX_PRISM_SPLIT, 1},
+            {SH_PRISM, TX_PLASMA_CORE, 82, SD_3D, 4, 2, 2, FX_ARC_BOLT, 0},
+            {SH_PILL_NOTCH, TX_QUANTUM_WEAVE, 74, SD_FLOAT, 4, 1, 1, FX_DISCHARGE, 0},
             {SH_CUT, TX_SOLID, 55, SD_FLAT, 2, 0, 2, FX_DISCHARGE, 0},
             {SH_ROUND, TX_GLASS, 70, SD_FLOAT, 4, 1, 1, FX_RIPPLE, 1},
             {SH_CAPSULE, TX_ECTO, 75, SD_NEON, 3, 1, 1, FX_RIPPLE, 1},
@@ -80,19 +91,45 @@ final class KeySkin {
             {SH_SQUIRCLE, TX_RIMLIGHT, 85, SD_NEON, 2, 2, 2, FX_DISCHARGE, 0},
             {SH_ROUND, TX_GRADIENT, 52, SD_SCULPTED, 4, 1, 1, FX_FLASH, 0},
             {SH_SHIELD, TX_ANODIZED, 70, SD_3D, 3, 1, 2, FX_BURST, 0},
-            {SH_OCTAGON, TX_VOID, 85, SD_NEON, 4, 2, 1, FX_IMPLODE, 1}};
+            {SH_OCTAGON, TX_VOID, 85, SD_NEON, 4, 2, 1, FX_IMPLODE, 1},
+            {SH_CAPSULE, TX_SLIME, 84, SD_NEON, 3, 1, 1, FX_SLIME, 1}};
 
-    // Precomputed trig LUTs for FX_BURST (8 rays) and FX_SHATTER (10 shards)
+    // Precomputed trig LUTs for FX_BURST (8 rays), FX_SHATTER (10 shards), and FX_SLIME (7 organic lobes)
     private static final float[] BURST_COS = new float[8];
     private static final float[] BURST_SIN = new float[8];
     private static final float[] SHATTER_COS = new float[10];
     private static final float[] SHATTER_SIN = new float[10];
+    private static final float[] SLIME_COS = new float[7];
+    private static final float[] SLIME_SIN = new float[7];
+    private static final float[] SLIME_REACH = {0.82f, 1.05f, 0.74f, 0.96f, 0.88f, 1.02f, 0.78f};
+    private static final float[] SLIME_TIP = {0.14f, 0.17f, 0.12f, 0.16f, 0.13f, 0.15f, 0.11f};
+
+    // ── A3: motion ── inverted-pentagram LUT for FX_SIGIL + theme secondary used by split FX
+    private static final float[] SIGIL_COS = new float[5];
+    private static final float[] SIGIL_SIN = new float[5];
+    private final float[] sigilLines = new float[20];
+    /** Secondary FX colour (view sets theme.accentSecondary); 0 = derive from the press colour. */
+    int fxAltColor = 0;
+    /** Theme primary / hot-core tokens for FX + holo texture (view sets them each frame; 0 = derive). */
+    int fxPrimaryColor = 0;
+    int fxCoreColor = 0;
+    private int holoPrimary = 0, holoAlt = 0, holoCore = 0;
 
     static {
+        for (int i = 0; i < 5; i++) {
+            double a = Math.PI / 2.0 + i * 2.0 * Math.PI / 5.0;
+            SIGIL_COS[i] = (float) Math.cos(a);
+            SIGIL_SIN[i] = (float) Math.sin(a);
+        }
         for (int i = 0; i < 8; i++) {
             double a = i * Math.PI / 4.0 + 0.39;
             BURST_COS[i] = (float) Math.cos(a);
             BURST_SIN[i] = (float) Math.sin(a);
+        }
+        for (int i = 0; i < 7; i++) {
+            double a = i * (Math.PI * 2.0 / 7.0) + 0.27 + (i % 2 == 0 ? 0.11 : -0.09);
+            SLIME_COS[i] = (float) Math.cos(a);
+            SLIME_SIN[i] = (float) Math.sin(a);
         }
         for (int i = 0; i < 10; i++) {
             double a = i * Math.PI / 5.0 + 0.2;
@@ -114,7 +151,7 @@ final class KeySkin {
 
     private static final class TileCache {
         final float dp;
-        private Shader carbon, brushed, scan, dots, grain, dither, hexnet, anodized;
+        private Shader carbon, brushed, scan, dots, grain, dither, hexnet, anodized, circuit, quantumWeave;
 
         TileCache(float dp) {
             this.dp = dp;
@@ -250,6 +287,53 @@ final class KeySkin {
             }
             return anodized;
         }
+
+        Shader getCircuit() {
+            if (circuit == null) {
+                int s = Math.max(24, Math.round(22f * dp));
+                Bitmap cb = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888);
+                Canvas cc = new Canvas(cb);
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1f, 0.9f * dp));
+                p.setColor(withAlpha(Color.WHITE, 115));
+                float q = s * 0.25f;
+                float h = s * 0.5f;
+                float tq = s * 0.75f;
+                cc.drawLine(0f, q, q, q, p);
+                cc.drawLine(q, q, h, h, p);
+                cc.drawLine(h, h, s, h, p);
+                cc.drawLine(tq, 0f, tq, q, p);
+                cc.drawLine(q, tq, tq, tq, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(withAlpha(Color.WHITE, 175));
+                cc.drawCircle(h, h, Math.max(1.2f, 1.25f * dp), p);
+                cc.drawCircle(q, tq, Math.max(1.0f, 1.0f * dp), p);
+                circuit = new BitmapShader(cb, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+            }
+            return circuit;
+        }
+
+        Shader getQuantumWeave() {
+            if (quantumWeave == null) {
+                int s = Math.max(8, Math.round(8f * dp));
+                Bitmap qb = Bitmap.createBitmap(s * 2, s * 2, Bitmap.Config.ARGB_8888);
+                Canvas qc = new Canvas(qb);
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(Math.max(1f, 1.1f * dp));
+                p.setColor(withAlpha(Color.WHITE, 78));
+                qc.drawLine(0f, s, s, 0f, p);
+                qc.drawLine(s, 0f, s * 2f, s, p);
+                qc.drawLine(0f, s * 2f, s, s, p);
+                qc.drawLine(s, s, s * 2f, s * 2f, p);
+                p.setColor(withAlpha(Color.BLACK, 92));
+                qc.drawLine(0f, s + dp, s, dp, p);
+                qc.drawLine(s, dp, s * 2f, s + dp, p);
+                quantumWeave = new BitmapShader(qb, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT);
+            }
+            return quantumWeave;
+        }
     }
 
     private static TileCache obtainTiles(float dp) {
@@ -328,15 +412,17 @@ final class KeySkin {
     static void applyPreset(RedlinePrefs p, int index) {
         if (p == null) return;
         int[] v = PRESET_VALUES[Math.max(0, Math.min(PRESET_VALUES.length - 1, index))];
-        p.setSkinShape(v[0]);
-        p.setSkinTexture(v[1]);
-        p.setSkinTextureAmt(v[2]);
-        p.setSkinShadow(v[3]);
-        p.setSkinShadowDepth(v[4]);
-        p.setSkinGap(v[5]);
-        p.setSkinBorder(v[6]);
-        p.setSkinPressFx(v[7]);
-        p.setSkinSweep(v[8] == 1);
+        p.editBatch()
+                .setSkinShape(v[0])
+                .setSkinTexture(v[1])
+                .setSkinTextureAmt(v[2])
+                .setSkinShadow(v[3])
+                .setSkinShadowDepth(v[4])
+                .setSkinGap(v[5])
+                .setSkinBorder(v[6])
+                .setSkinPressFx(v[7])
+                .setSkinSweep(v[8] == 1)
+                .apply();
     }
 
     void setViewWidth(float w) {
@@ -400,7 +486,8 @@ final class KeySkin {
     /** Press effects that need a longer release tail. */
     long afterglowMs() {
         return (pressFx == FX_RIPPLE || pressFx == FX_BURST || pressFx == FX_RING || pressFx == FX_SHATTER
-                || pressFx == FX_IMPLODE) ? 380L : 140L;
+                || pressFx == FX_IMPLODE || pressFx == FX_SHOCKWAVE || pressFx == FX_PRISM_SPLIT
+                || pressFx == FX_ARC_BOLT || pressFx == FX_SIGIL) ? 380L : 140L;
     }
 
     boolean animates() {
@@ -408,7 +495,7 @@ final class KeySkin {
     }
 
     private boolean isGlassTexture() {
-        return texture == TX_GLASS || texture == TX_LIQUID_GLASS;
+        return texture == TX_GLASS || texture == TX_LIQUID_GLASS || texture == TX_PRISM_GLASS;
     }
 
     // ------------------------------------------------------------------ shapes
@@ -582,6 +669,55 @@ final class KeySkin {
                 out.close();
                 break;
             }
+            case SH_BEVEL_PRO: { // CNC aerospace asymmetric chamfer (wide TR/BL, tight TL/BR)
+                float big = Math.min(radius * 1.35f + 2.2f * dp, small * 0.34f);
+                float sm = Math.min(radius * 0.55f + 0.8f * dp, small * 0.16f);
+                out.moveTo(r.left + sm, r.top);
+                out.lineTo(r.right - big, r.top);
+                out.lineTo(r.right, r.top + big);
+                out.lineTo(r.right, r.bottom - sm);
+                out.lineTo(r.right - sm, r.bottom);
+                out.lineTo(r.left + big, r.bottom);
+                out.lineTo(r.left, r.bottom - big);
+                out.lineTo(r.left, r.top + sm);
+                out.close();
+                break;
+            }
+            case SH_PILL_NOTCH: { // Tactical capsule with precision top optical notch
+                float rad = Math.min(radius * 1.4f + 2f * dp, small * 0.42f);
+                float nw = Math.min(w * 0.14f, 6f * dp);
+                float nh = Math.min(h * 0.09f, 2.5f * dp);
+                float cx = r.centerX();
+                out.moveTo(r.left + rad, r.top);
+                out.lineTo(cx - nw, r.top);
+                out.lineTo(cx - nw * 0.55f, r.top + nh);
+                out.lineTo(cx + nw * 0.55f, r.top + nh);
+                out.lineTo(cx + nw, r.top);
+                out.lineTo(r.right - rad, r.top);
+                out.quadTo(r.right, r.top, r.right, r.top + rad);
+                out.lineTo(r.right, r.bottom - rad);
+                out.quadTo(r.right, r.bottom, r.right - rad, r.bottom);
+                out.lineTo(r.left + rad, r.bottom);
+                out.quadTo(r.left, r.bottom, r.left, r.bottom - rad);
+                out.lineTo(r.left, r.top + rad);
+                out.quadTo(r.left, r.top, r.left + rad, r.top);
+                out.close();
+                break;
+            }
+            case SH_PRISM: { // Faceted crystalline 6-vertex keycap
+                float vx = Math.min(w * 0.18f, 8.5f * dp);
+                float vy = Math.min(h * 0.22f, 8.5f * dp);
+                out.moveTo(r.left + vx, r.top);
+                out.lineTo(r.right - vx, r.top);
+                out.lineTo(r.right, r.top + vy);
+                out.lineTo(r.right, r.bottom - vy);
+                out.lineTo(r.right - vx, r.bottom);
+                out.lineTo(r.left + vx, r.bottom);
+                out.lineTo(r.left, r.bottom - vy);
+                out.lineTo(r.left, r.top + vy);
+                out.close();
+                break;
+            }
             default: { // classic Redline: right-hand corners cut
                 float cut = Math.min(radius, small / 4f);
                 out.moveTo(r.left, r.top);
@@ -751,10 +887,14 @@ final class KeySkin {
         int bodyFill;
         if (texture == TX_RIMLIGHT) {
             bodyFill = pressed ? darker(accent, 0.28f) : 0xFF000000;
+        } else if (texture == TX_PRISM_GLASS) {
+            bodyFill = withAlpha(bg, pressed ? 196 : 158);
         } else if (texture == TX_LIQUID_GLASS) {
             bodyFill = withAlpha(bg, pressed ? 175 : 142);
         } else if (texture == TX_GLASS) {
             bodyFill = withAlpha(bg, pressed ? 160 : 125);
+        } else if (texture == TX_SLIME) {
+            bodyFill = withAlpha(bg, pressed ? 215 : 185);
         } else {
             bodyFill = bg;
         }
@@ -910,6 +1050,93 @@ final class KeySkin {
                 }
                 return;
             }
+            case TX_PRISM_GLASS: {
+                // Chromatic refractive liquid obsidian: upper meniscus + cyan/accent dual-edge dispersion
+                ensureLiquidGlass();
+                tex.setShader(unit(liquidGlass, r, false));
+                tex.setAlpha(Math.min(255, alpha));
+                c.drawPath(p, tex);
+                tex.setShader(null);
+                if (r.width() > 5f * dp && r.height() > 5f * dp) {
+                    float sx = (r.width() - 1.8f * dp) / r.width();
+                    float sy = (r.height() - 1.8f * dp) / r.height();
+                    stroke.setShader(null);
+                    stroke.setStrokeWidth(Math.max(1f, 0.95f * dp));
+                    c.save();
+                    c.translate(-0.6f * dp, -0.5f * dp);
+                    c.scale(sx, sy, r.centerX(), r.centerY());
+                    stroke.setColor(withAlpha(fxAltColor != 0 ? fxAltColor : 0xFF808080, Math.min(165, alpha * 2 / 3))); // A3: theme token
+                    c.drawPath(p, stroke);
+                    c.restore();
+
+                    c.save();
+                    c.translate(0.6f * dp, 0.5f * dp);
+                    c.scale(sx, sy, r.centerX(), r.centerY());
+                    stroke.setColor(withAlpha(accent, Math.min(185, alpha * 3 / 4)));
+                    c.drawPath(p, stroke);
+                    c.restore();
+                }
+                return;
+            }
+            case TX_OBSIDIAN_CIRCUIT: {
+                ensureAnodizedSheen();
+                tex.setShader(unit(anodizedSheen, r, false));
+                tex.setAlpha(Math.min(255, alpha / 2));
+                c.drawPath(p, tex);
+                tex.setShader(tiles.getCircuit());
+                tex.setAlpha(Math.min(255, alpha * 4 / 5));
+                c.drawPath(p, tex);
+                tex.setShader(null);
+                // Crisp top-edge accent micro-trace
+                float inset = Math.min(r.width() * 0.22f, 7f * dp);
+                fill.setShader(null);
+                fill.setColor(withAlpha(accent, Math.min(190, alpha * 2 / 3)));
+                c.drawRect(r.left + inset, r.top + 0.8f * dp, r.right - inset, r.top + 1.8f * dp, fill);
+                return;
+            }
+            case TX_QUANTUM_WEAVE: {
+                ensureAnodizedSheen();
+                tex.setShader(unit(anodizedSheen, r, false));
+                tex.setAlpha(Math.min(255, alpha * 2 / 3));
+                c.drawPath(p, tex);
+                tex.setShader(tiles.getQuantumWeave());
+                tex.setAlpha(Math.min(255, alpha * 3 / 4));
+                c.drawPath(p, tex);
+                tex.setShader(null);
+                return;
+            }
+            case TX_PLASMA_CORE: {
+                s = unit(getAccentShader(TX_PLASMA_CORE, accent), r, false);
+                break;
+            }
+            case TX_SLIME: {
+                int save = c.save();
+                c.clipPath(p);
+                tex.setShader(unit(getAccentShader(TX_SLIME, accent), r, false));
+                tex.setAlpha(alpha);
+                c.drawPath(p, tex);
+                tex.setShader(null);
+                // Glossy wet meniscus specular band along upper-left + two tiny suspended slime bubbles
+                fill.setShader(null);
+                int hiCol = lightenTowardWhite(accent, 0.72f);
+                fill.setColor(withAlpha(hiCol, Math.min(200, alpha * 2 / 3)));
+                float mw = Math.max(4f * dp, r.width() * 0.44f);
+                float mh = Math.max(1.6f * dp, r.height() * 0.11f);
+                r3.set(r.left + r.width() * 0.14f, r.top + r.height() * 0.11f,
+                        r.left + r.width() * 0.14f + mw, r.top + r.height() * 0.11f + mh);
+                c.drawRoundRect(r3, mh * 0.5f, mh * 0.5f, fill);
+                // Deterministic suspended micro-bubbles
+                int seed = Float.floatToIntBits(r.left * 3.1f + r.top * 7.3f);
+                float b1x = r.left + r.width() * (0.24f + ((seed & 0x1F) / 31f) * 0.48f);
+                float b1y = r.top + r.height() * (0.52f + (((seed >>> 5) & 0x1F) / 31f) * 0.28f);
+                float b1r = Math.max(1.2f * dp, Math.min(r.width(), r.height()) * 0.085f);
+                fill.setColor(withAlpha(hiCol, Math.min(130, alpha / 2)));
+                c.drawCircle(b1x, b1y, b1r, fill);
+                fill.setColor(withAlpha(Color.WHITE, Math.min(180, alpha * 2 / 3)));
+                c.drawCircle(b1x - b1r * 0.32f, b1y - b1r * 0.32f, b1r * 0.35f, fill);
+                c.restoreToCount(save);
+                return;
+            }
             case TX_HOLO: {
                 ensureHolo();
                 if (holoMatrixWidth != viewWidth) {
@@ -992,6 +1219,16 @@ final class KeySkin {
             created = new RadialGradient(0.3f, 0.75f, 0.85f,
                     new int[]{withAlpha(accent, 200), withAlpha(accent, 60), withAlpha(accent, 0)},
                     new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+        } else if (texId == TX_PLASMA_CORE) {
+            created = new RadialGradient(0.5f, 0.5f, 0.65f,
+                    new int[]{withAlpha(lightenTowardWhite(accent, 0.5f), 210),
+                            withAlpha(accent, 140), withAlpha(accent, 28), 0x00000000},
+                    new float[]{0f, 0.34f, 0.72f, 1f}, Shader.TileMode.CLAMP);
+        } else if (texId == TX_SLIME) {
+            created = new RadialGradient(0.32f, 0.28f, 0.92f,
+                    new int[]{withAlpha(lightenTowardWhite(accent, 0.38f), 205),
+                            withAlpha(accent, 155), withAlpha(darker(accent, 0.55f), 115), 0x10000000},
+                    new float[]{0f, 0.38f, 0.78f, 1f}, Shader.TileMode.CLAMP);
         } else {
             created = new RadialGradient(0.5f, 0.5f, 0.6f,
                     new int[]{0xF0000000, 0xA0000000, withAlpha(accent, 130), withAlpha(accent, 0)},
@@ -1059,12 +1296,18 @@ final class KeySkin {
         }
     }
 
+    // ── A3: motion ── holo hues derived from the active theme (was a fixed rainbow)
     private void ensureHolo() {
-        if (holo == null) {
-            holo = new LinearGradient(0f, 0f, 1f, 0.6f,
-                    new int[]{0xFFFF3FD5, 0xFF29E8FF, 0xFFB6FF3A, 0xFFFFE03A, 0xFFB44DFF, 0xFFFF3FD5},
-                    null, Shader.TileMode.MIRROR);
-        }
+        int p = fxPrimaryColor != 0 ? fxPrimaryColor : (accentColor != 0 ? accentColor : 0xFFFF1A2E);
+        int a = fxAltColor != 0 ? fxAltColor : darker(p, 0.55f);
+        int k = fxCoreColor != 0 ? fxCoreColor : lightenTowardWhite(p, 0.6f);
+        if (holo != null && holoPrimary == p && holoAlt == a && holoCore == k) return;
+        holoPrimary = p;
+        holoAlt = a;
+        holoCore = k;
+        holo = new LinearGradient(0f, 0f, 1f, 0.6f,
+                new int[]{p, a, k, darker(p, 0.7f), a, p},
+                null, Shader.TileMode.MIRROR);
     }
 
     // ------------------------------------------------------------------ press effects
@@ -1172,6 +1415,140 @@ final class KeySkin {
                 stroke.setStrokeWidth(Math.max(1f, 1.6f * dp));
                 stroke.setColor(withAlpha(color, Math.round(230 * clampedStrength)));
                 c.drawRect(cx - half, cy - half * 0.7f, cx + half, cy + half * 0.7f, stroke);
+                break;
+            }
+            case FX_SHOCKWAVE: { // Dual-phase expanding interference wave + 45-deg precision ticks
+                float t = pressed ? 0.14f : 1f - clampedStrength;
+                float rOuter = span * (0.28f + 0.92f * t);
+                float rInner = rOuter * 0.64f;
+                stroke.setShader(null);
+                stroke.setStrokeWidth(Math.max(1f, 2.4f * dp * clampedStrength));
+                stroke.setColor(withAlpha(color, Math.round(235 * clampedStrength)));
+                c.drawCircle(cx, cy, rOuter, stroke);
+                stroke.setStrokeWidth(Math.max(1f, 1.2f * dp * clampedStrength));
+                stroke.setColor(withAlpha(lightenTowardWhite(color, 0.55f), Math.round(180 * clampedStrength)));
+                c.drawCircle(cx, cy, rInner, stroke);
+                float tick0 = rOuter * 0.85f;
+                float tick1 = rOuter + 4.5f * dp;
+                for (int i = 0; i < 4; i++) {
+                    int lut = i * 2 + 1;
+                    float cs = BURST_COS[lut], sn = BURST_SIN[lut];
+                    c.drawLine(cx + cs * tick0, cy + sn * tick0, cx + cs * tick1, cy + sn * tick1, stroke);
+                }
+                break;
+            }
+            case FX_PRISM_SPLIT: { // Chromatic aberration ghost-outline snap (zero allocations)
+                float shift = (pressed ? 2.4f : 4.2f * clampedStrength) * dp;
+                stroke.setShader(null);
+                stroke.setStrokeWidth(Math.max(1f, 1.8f * dp * clampedStrength));
+                c.save();
+                c.translate(-shift, -shift * 0.35f);
+                stroke.setColor(withAlpha(fxAltColor != 0 ? fxAltColor : lightenTowardWhite(color, 0.6f),
+                        Math.round(215 * clampedStrength))); // A3: theme token instead of hard-coded cyan
+                c.drawPath(facePath, stroke);
+                c.restore();
+                c.save();
+                c.translate(shift, shift * 0.35f);
+                stroke.setColor(withAlpha(color, Math.round(230 * clampedStrength)));
+                c.drawPath(facePath, stroke);
+                c.restore();
+                break;
+            }
+            case FX_ARC_BOLT: { // Jagged plasma arc snapping diagonally across the keycap
+                stroke.setShader(null);
+                float j = 3.8f * dp * clampedStrength;
+                long seed = (pressed ? (frameNow / 55L) : (long) (clampedStrength * 29f))
+                        ^ (Float.floatToIntBits(face.left) * 17L);
+                float s1 = ((seed & 1L) == 0L ? 1f : -1f) * j;
+                float s2 = (((seed >> 1) & 1L) == 0L ? -1f : 1f) * j;
+                float x0 = face.left + 2f * dp, y0 = face.bottom - 2f * dp;
+                float x3 = face.right - 2f * dp, y3 = face.top + 2f * dp;
+                float x1 = x0 + (x3 - x0) * 0.33f + s1, y1 = y0 + (y3 - y0) * 0.33f - s1 * 0.6f;
+                float x2 = x0 + (x3 - x0) * 0.67f + s2, y2 = y0 + (y3 - y0) * 0.67f + s2 * 0.6f;
+                stroke.setStrokeWidth(Math.max(1.5f, 3.2f * dp * clampedStrength));
+                stroke.setColor(withAlpha(color, Math.round(110 * clampedStrength)));
+                c.drawLine(x0, y0, x1, y1, stroke);
+                c.drawLine(x1, y1, x2, y2, stroke);
+                c.drawLine(x2, y2, x3, y3, stroke);
+                stroke.setStrokeWidth(Math.max(1f, 1.3f * dp * clampedStrength));
+                stroke.setColor(withAlpha(lightenTowardWhite(color, 0.7f), Math.round(245 * clampedStrength)));
+                c.drawLine(x0, y0, x1, y1, stroke);
+                c.drawLine(x1, y1, x2, y2, stroke);
+                c.drawLine(x2, y2, x3, y3, stroke);
+                break;
+            }
+            case FX_SIGIL: { // A3: inverted pentagram that turns while held and opens out on release
+                float t = pressed ? 0.12f : 1f - clampedStrength;
+                float open = 1f - (1f - t) * (1f - t) * (1f - t);          // ease-out cubic
+                float rad = Math.min(face.width(), face.height()) * (0.30f + 0.32f * open);
+                double rot = (frameNow % 2400L) / 2400.0 * Math.PI * 2.0 + t * 1.2;
+                float cr = (float) Math.cos(rot), sr = (float) Math.sin(rot);
+                int o = 0;
+                for (int k = 0; k < 5; k++) {
+                    int a = (k * 2) % 5, b = (k * 2 + 2) % 5;
+                    sigilLines[o++] = cx + (SIGIL_COS[a] * cr - SIGIL_SIN[a] * sr) * rad;
+                    sigilLines[o++] = cy + (SIGIL_COS[a] * sr + SIGIL_SIN[a] * cr) * rad;
+                    sigilLines[o++] = cx + (SIGIL_COS[b] * cr - SIGIL_SIN[b] * sr) * rad;
+                    sigilLines[o++] = cy + (SIGIL_COS[b] * sr + SIGIL_SIN[b] * cr) * rad;
+                }
+                stroke.setShader(null);
+                stroke.setStrokeWidth(Math.max(1f, 2.8f * dp * clampedStrength));
+                stroke.setColor(withAlpha(color, Math.round(90 * clampedStrength)));
+                c.drawLines(sigilLines, 0, 20, stroke);
+                stroke.setStrokeWidth(Math.max(1f, 1.1f * dp));
+                stroke.setColor(withAlpha(lightenTowardWhite(color, 0.5f), Math.round(235 * clampedStrength)));
+                c.drawLines(sigilLines, 0, 20, stroke);
+                stroke.setColor(withAlpha(fxAltColor != 0 ? fxAltColor : color, Math.round(160 * clampedStrength)));
+                c.drawCircle(cx, cy, rad * 1.1f, stroke);
+                break;
+            }
+            case FX_SLIME: { // Viscous glossy slime splat with elastic tendrils, specular droplets & gravity drips
+                float t = pressed ? 0.18f : 1f - clampedStrength;
+                float spread = 1f - (1f - t) * (1f - t) * (1f - t);
+                int slimeCol = color;
+                int deepCol = darker(color, 0.62f);
+                int glossCol = lightenTowardWhite(color, 0.76f);
+                int aMain = Math.round(215 * clampedStrength);
+                int aGloss = Math.round(230 * clampedStrength);
+
+                // Central viscous puddle (squashes slightly wider than tall)
+                float prx = span * (0.24f + 0.18f * spread);
+                float pry = span * (0.20f + 0.15f * spread);
+                fill.setShader(null);
+                fill.setColor(withAlpha(deepCol, Math.round(110 * clampedStrength)));
+                r3.set(cx - prx * 1.08f, cy - pry * 1.02f + 1.5f * dp, cx + prx * 1.08f, cy + pry * 1.08f + 1.5f * dp);
+                c.drawOval(r3, fill);
+                fill.setColor(withAlpha(slimeCol, aMain));
+                r3.set(cx - prx, cy - pry, cx + prx, cy + pry);
+                c.drawOval(r3, fill);
+
+                // 7 organic goo tendrils + bulbous droplet tips + wet specular beads
+                stroke.setShader(null);
+                stroke.setStrokeCap(Paint.Cap.ROUND);
+                long keySeed = Float.floatToIntBits(face.left * 5.7f + face.top * 11.3f);
+                float rot = ((keySeed & 0xFF) / 255f) * 0.9f;
+                float cr = (float) Math.cos(rot), sr = (float) Math.sin(rot);
+                for (int i = 0; i < 7; i++) {
+                    float dx = SLIME_COS[i] * cr - SLIME_SIN[i] * sr;
+                    float dy = SLIME_COS[i] * sr + SLIME_SIN[i] * cr;
+                    float reach = span * (0.20f + 0.44f * spread) * SLIME_REACH[i];
+                    float grav = (dy > -0.2f ? 1f : 0.45f) * t * t * 9.5f * dp;
+                    float tx = cx + dx * reach;
+                    float ty = cy + dy * reach * 0.85f + grav;
+                    float tipR = Math.max(1.8f * dp, span * SLIME_TIP[i] * (0.75f + 0.35f * (1f - t * 0.5f)));
+                    // Viscous connecting neck thins as the droplet stretches away
+                    stroke.setStrokeWidth(Math.max(1.2f * dp, tipR * (1.25f - 0.65f * t)));
+                    stroke.setColor(withAlpha(slimeCol, Math.round(aMain * (0.9f - 0.35f * t))));
+                    c.drawLine(cx + dx * prx * 0.55f, cy + dy * pry * 0.55f, tx, ty, stroke);
+                    fill.setColor(withAlpha(slimeCol, aMain));
+                    c.drawCircle(tx, ty, tipR, fill);
+                    fill.setColor(withAlpha(glossCol, aGloss));
+                    c.drawCircle(tx - tipR * 0.30f, ty - tipR * 0.30f, tipR * 0.34f, fill);
+                }
+                // Wet specular crescent on the central puddle
+                fill.setColor(withAlpha(glossCol, aGloss));
+                r3.set(cx - prx * 0.56f, cy - pry * 0.58f, cx + prx * 0.12f, cy - pry * 0.16f);
+                c.drawOval(r3, fill);
                 break;
             }
             default:

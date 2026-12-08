@@ -23,7 +23,7 @@ public final class KeyboardLayouts {
     }
 
     // Lazily cached immutable layout prototypes (cloned into fresh KeySpecs with clean RectFs)
-    private static final KeySpec[][][][] ALPHA_CACHE = new KeySpec[2][3][][];
+    private static final KeySpec[][][][][] ALPHA_CACHE = new KeySpec[5][2][3][][]; // A2: [arrangement]
     private static volatile KeySpec[][] SYM1_CACHE;
     private static volatile KeySpec[][] SYM2_CACHE;
     private static volatile KeySpec[][] NUMPAD_CACHE;
@@ -36,15 +36,118 @@ public final class KeyboardLayouts {
     }
 
     public static List<List<KeySpec>> buildAlpha(boolean includeNumberRow, int variant) {
+        return buildAlpha(includeNumberRow, variant, ARR_QWERTY);
+    }
+
+    /** A2: alpha layer in any key arrangement (QWERTY, QWERTZ, AZERTY, Colemak, Dvorak). */
+    public static List<List<KeySpec>> buildAlpha(boolean includeNumberRow, int variant, int arrangement) {
         int numIdx = includeNumberRow ? 1 : 0;
         int safeVar = (variant >= ALPHA_STANDARD && variant <= ALPHA_EMAIL) ? variant : ALPHA_STANDARD;
-        KeySpec[][] proto = ALPHA_CACHE[numIdx][safeVar];
+        int arr = (arrangement >= 0 && arrangement < ARRANGEMENTS.length) ? arrangement : ARR_QWERTY;
+        KeySpec[][] proto = ALPHA_CACHE[arr][numIdx][safeVar];
         if (proto == null) {
-            proto = createAlphaPrototype(includeNumberRow, safeVar);
-            ALPHA_CACHE[numIdx][safeVar] = proto;
+            proto = arr == ARR_QWERTY
+                    ? createAlphaPrototype(includeNumberRow, safeVar)
+                    : createArrangedPrototype(arr, includeNumberRow, safeVar);
+            ALPHA_CACHE[arr][numIdx][safeVar] = proto;
         }
         return cloneRows(proto);
     }
+
+    // ── A2: key arrangements ─────────────────────────────────────────────
+    public static final int ARR_QWERTY = 0, ARR_QWERTZ = 1, ARR_AZERTY = 2, ARR_COLEMAK = 3, ARR_DVORAK = 4;
+    public static final String[] ARRANGEMENTS = {"QWERTY", "QWERTZ", "AZERTY", "Colemak", "Dvorak"};
+
+    /**
+     * Three letter rows per arrangement. Any non a-z char becomes a punctuation key. All 26 letters appear
+     * exactly once so swipe typing (which keys off letter centres) works in every arrangement.
+     */
+    private static final String[][] ARR_ROWS = {
+            {"qwertyuiop", "asdfghjkl", "zxcvbnm"},
+            {"qwertzuiop", "asdfghjkl", "yxcvbnm"},
+            {"azertyuiop", "qsdfghjklm", "wxcvbn'"},
+            {"qwfpgjluy'", "arstdhneio", "zxcvbkm"},
+            {"',.pyfgcrl", "aoeuidhtns", "qjkxbmwvz"},
+    };
+
+    // Swipe-up symbols stay on the same POSITION in every arrangement, so symbol muscle memory carries over.
+    private static final String[] POS_TOP_NONUM = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"};
+    private static final String[] POS_TOP_NONUM_X = {"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"};
+    private static final String[] POS_TOP_NUM = {"~", "\\", "=", "{", "}", "|", "_", "<", ">", "/"};
+    private static final String[] POS_TOP_NUM_X = {"`", "|", null, "[", "]", "\\", null, null, null, "?"};
+    private static final String[] POS_HOME = {"@", "#", "$", "%", "&", "-", "+", "(", ")", ";"};
+    private static final String[] POS_HOME_X = {null, "§", "€", "_", "^", "—", "±", "[", "]", ":"};
+    private static final String[] POS_BOTTOM = {"*", "\"", "'", ":", ";", "!", "?", "/", "_"};
+    private static final String[] POS_BOTTOM_X = {"•", "«", "`", ";", ":", "¡", "¿", "\\", "-"};
+
+    /** Accent / extra long-press choices that travel with the letter, whatever the arrangement. */
+    private static String[] accentsFor(char ch) {
+        switch (ch) {
+            case 'a': return new String[]{"á", "à", "â", "ä", "ã", "æ"};
+            case 'c': return new String[]{"ç", "©"};
+            case 'e': return new String[]{"é", "è", "ê", "ë", "€"};
+            case 'i': return new String[]{"í", "ì", "î", "ï"};
+            case 'n': return new String[]{"ñ"};
+            case 'o': return new String[]{"ó", "ò", "ô", "ö", "ø", "œ"};
+            case 's': return new String[]{"ß", "§"};
+            case 'u': return new String[]{"ú", "ù", "û", "ü"};
+            case 'y': return new String[]{"ÿ"};
+            case 't': return new String[]{"™"};
+            default: return new String[0];
+        }
+    }
+
+    private static String at(String[] a, int i) {
+        return (i >= 0 && i < a.length) ? a[i] : null;
+    }
+
+    private static KeySpec arrangedKey(char ch, String alt, String extra) {
+        if (ch >= 'a' && ch <= 'z') {
+            String[] acc = accentsFor(ch);
+            String[] pop = new String[acc.length + 1];
+            pop[0] = extra;
+            System.arraycopy(acc, 0, pop, 1, acc.length);
+            return KeySpec.letter(ch, alt, pop);
+        }
+        String t = String.valueOf(ch);
+        switch (ch) {
+            case '\'': return KeySpec.sym(t, "\"", "`", "’", "‘");
+            case ',': return KeySpec.sym(t, ";", ":");
+            case '.': return KeySpec.sym(t, "?", "!", "…");
+            default: return KeySpec.sym(t, alt, extra);
+        }
+    }
+
+    private static KeySpec[] arrangedRow(String letters, String[] alts, String[] extras) {
+        KeySpec[] row = new KeySpec[letters.length()];
+        for (int i = 0; i < row.length; i++) {
+            row[i] = arrangedKey(letters.charAt(i), at(alts, i), at(extras, i));
+        }
+        return row;
+    }
+
+    private static KeySpec[][] createArrangedPrototype(int arr, boolean includeNumberRow, int variant) {
+        // Reuse QWERTY's number row and spacebar row verbatim; rebuild only the three letter rows.
+        KeySpec[][] qwerty = createAlphaPrototype(includeNumberRow, variant);
+        String[] spec = ARR_ROWS[arr];
+        int base = includeNumberRow ? 1 : 0;
+        KeySpec[][] out = new KeySpec[qwerty.length][];
+        for (int r = 0; r < base; r++) out[r] = qwerty[r];
+        out[base] = arrangedRow(spec[0], includeNumberRow ? POS_TOP_NUM : POS_TOP_NONUM,
+                includeNumberRow ? POS_TOP_NUM_X : POS_TOP_NONUM_X);
+        out[base + 1] = arrangedRow(spec[1], POS_HOME, POS_HOME_X);
+        KeySpec[] mid = arrangedRow(spec[2], POS_BOTTOM, POS_BOTTOM_X);
+        // Long bottom rows (Dvorak's 9 letters) get slimmer Shift/Delete so letters keep a usable width.
+        float modW = mid.length >= 9 ? 1.05f : (mid.length <= 6 ? 1.6f : 1.48f);
+        KeySpec[] bottom = new KeySpec[mid.length + 2];
+        bottom[0] = KeySpec.special(KeySpec.CODE_SHIFT, "⇧", null, modW, false);
+        System.arraycopy(mid, 0, bottom, 1, mid.length);
+        bottom[bottom.length - 1] = KeySpec.special(KeySpec.CODE_DELETE, "⌫", null, modW, true);
+        out[base + 2] = bottom;
+        for (int r = base + 3; r < qwerty.length; r++) out[r] = qwerty[r];
+        return out;
+    }
+    // ── end A2 arrangements ──────────────────────────────────────────────
 
     private static KeySpec[][] createAlphaPrototype(boolean includeNumberRow, int variant) {
         List<KeySpec[]> rows = new ArrayList<>(includeNumberRow ? 5 : 4);
@@ -259,7 +362,7 @@ public final class KeyboardLayouts {
     // a..z -> R'lyehian index; x = Kth+Shog (two glyphs).
     private static final int[] RLY_FOR_LATIN = {
             0, 6, 12, 7, 1, 8, 9, 11, 2, 9, 12, 13, 14, 15, 3, 17, 12, 18, 19, 20, 4, 8, 22, -1, 5, 23};
-    private static final KeySpec[][][][][] SCRIPT_CACHE = new KeySpec[3][2][3][][];
+    private static final KeySpec[][][][][][] SCRIPT_CACHE = new KeySpec[5][3][2][3][][]; // A2: [arrangement]
 
     public static String scriptGlyph(int script, char latin) {
         int i = latin - 'a';
@@ -319,12 +422,19 @@ public final class KeyboardLayouts {
     }
 
     public static List<List<KeySpec>> buildScriptAlpha(int script, boolean includeNumberRow, int variant) {
-        if (script != SCRIPT_ENOCHIAN && script != SCRIPT_RLYEH) return buildAlpha(includeNumberRow, variant);
+        return buildScriptAlpha(script, includeNumberRow, variant, ARR_QWERTY);
+    }
+
+    /** A2: script keyboards follow the chosen arrangement too (glyph sits where its Latin letter sits). */
+    public static List<List<KeySpec>> buildScriptAlpha(int script, boolean includeNumberRow, int variant,
+                                                       int arrangement) {
+        int arr = (arrangement >= 0 && arrangement < ARRANGEMENTS.length) ? arrangement : ARR_QWERTY;
+        if (script != SCRIPT_ENOCHIAN && script != SCRIPT_RLYEH) return buildAlpha(includeNumberRow, variant, arr);
         int numIdx = includeNumberRow ? 1 : 0;
         int safeVar = (variant >= ALPHA_STANDARD && variant <= ALPHA_EMAIL) ? variant : ALPHA_STANDARD;
-        KeySpec[][] proto = SCRIPT_CACHE[script][numIdx][safeVar];
+        KeySpec[][] proto = SCRIPT_CACHE[arr][script][numIdx][safeVar];
         if (proto == null) {
-            List<List<KeySpec>> latin = buildAlpha(includeNumberRow, safeVar);
+            List<List<KeySpec>> latin = buildAlpha(includeNumberRow, safeVar, arr);
             proto = new KeySpec[latin.size()][];
             for (int r = 0; r < latin.size(); r++) {
                 List<KeySpec> row = latin.get(r);
@@ -336,7 +446,7 @@ public final class KeyboardLayouts {
                                     SCRIPT_NAMES[script], null, k.weight, false) : k);
                 }
             }
-            SCRIPT_CACHE[script][numIdx][safeVar] = proto;
+            SCRIPT_CACHE[arr][script][numIdx][safeVar] = proto;
         }
         return cloneRows(proto);
     }
