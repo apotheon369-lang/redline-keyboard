@@ -30,4 +30,10 @@
         <item name="android:textColorSecondary">#C99BA6</item>
         <item name="android:textColorAlertDialogListItem">#FFE8EC</item>
     </style>
+
+    <!-- The keyboard window: never force-darked, never treated as a light theme. -->
+    <style name="RedlineImeTheme" parent="android:Theme.DeviceDefault.InputMethod">
+        <item name="android:isLightTheme">false</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
 </resources>

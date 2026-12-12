@@ -276,6 +276,7 @@ public final class RedlineImeService extends InputMethodService
     // Duplicate voice guard
     private String lastVoiceFinalText = "";
     private long lastVoiceFinalMs = 0L;
+    private String lastVoiceCommit = ""; // exact text of the last dictation, for "scratch that"
 
     // Live streaming voice composing state
     private boolean voiceComposingActive = false;
@@ -286,6 +287,8 @@ public final class RedlineImeService extends InputMethodService
 
     @Override
     public void onCreate() {
+        // Redline paints its own dark deck: keep Android's force-dark (debug.hwui.force_dark) from repainting it white.
+        setTheme(R.style.RedlineImeTheme);
         super.onCreate();
         destroyed = false;
         activeInstance = this;
@@ -666,6 +669,8 @@ public final class RedlineImeService extends InputMethodService
                 ViewGroup.LayoutParams.WRAP_CONTENT));
 
         syncNavBarColor();
+        root.setForceDarkAllowed(false);
+        getWindow().getWindow().getDecorView().setForceDarkAllowed(false);
         return root;
     }
 
@@ -1573,6 +1578,7 @@ public final class RedlineImeService extends InputMethodService
             clearVoiceComposing(ic);
             return;
         }
+        if (isScratchCommand(formattedText) && scratchLastDictation(ic)) return;
         lastVoiceFinalText = formattedText;
         lastVoiceFinalMs = now;
 
@@ -1604,6 +1610,7 @@ public final class RedlineImeService extends InputMethodService
         String committed = (needSpace ? " " : "") + out + (addTrail ? " " : "");
         if (!safeCommitText(ic, committed, 1)) return;
         markSelfEdit(committed.length());
+        lastVoiceCommit = committed;
 
         clearUndoAndSwipeState();
         lastAutoTrailingSpace = addTrail;
@@ -1616,6 +1623,25 @@ public final class RedlineImeService extends InputMethodService
         int snapOffset = afterSnap != null ? afterSnap.offset : -1;
         updateAutoCapsWithBefore(ic, false, afterBefore, snapOffset);
         refreshSuggestionsWithBefore(ic, afterBefore);
+    }
+
+    private static boolean isScratchCommand(String text) {
+        String t = text.toLowerCase(Locale.US).replaceAll("[^a-z ]", "").trim();
+        return t.equals("scratch that") || t.equals("delete that") || t.equals("undo that");
+    }
+
+    /** Removes the last dictation, but only when it is still right before the cursor. */
+    private boolean scratchLastDictation(InputConnection ic) {
+        String last = lastVoiceCommit;
+        if (last.isEmpty()) return false;
+        clearVoiceComposing(ic);
+        CharSequence before = ic.getTextBeforeCursor(last.length(), 0);
+        if (before == null || !last.contentEquals(before)) return false;
+        if (!ic.deleteSurroundingText(last.length(), 0)) return false;
+        lastVoiceCommit = "";
+        lastAutoTrailingSpace = false;
+        if (keyboardView != null) keyboardView.showTransientBanner("SCRATCHED");
+        return true;
     }
 
     @Override

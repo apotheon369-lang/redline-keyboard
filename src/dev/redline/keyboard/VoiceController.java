@@ -118,6 +118,10 @@ public final class VoiceController {
     private long startMs = 0L;
     private int sessionSeq = 0;
     private float smoothedRms = 0f;
+    private int[] ladder = {VoiceEngines.ONLINE};
+    private int rung = 0;
+    private boolean handsFreeRunning = false;
+    private int busyRetries = 0;
 
     private Runnable startWatchdog;
     private Runnable idleWatchdog;
@@ -130,6 +134,12 @@ public final class VoiceController {
         this.prefs = prefs;
         this.callback = callback;
         prewarmServiceDiscoveryAsync(serviceCtx);
+    }
+
+    /** The keyboard must still be on screen for hands-free dictation to reopen the mic. */
+    private boolean hostReady() {
+        return !(ctx instanceof android.inputmethodservice.InputMethodService)
+                || ((android.inputmethodservice.InputMethodService) ctx).isInputViewShown();
     }
 
     public boolean isListening() {
@@ -176,52 +186,90 @@ public final class VoiceController {
                 return;
             }
 
-            // Tear down any prior session before creating a fresh recognizer
-            final int mySession = ++sessionSeq;
-            finalizing = false;
-            cancelWatchdogs();
-            destroyRecognizerOnMain();
+            ladder = VoiceEngines.plan(ctx, prefs.isVoiceOfflineOnly());
+            rung = 0;
+            handsFreeRunning = false;
+            busyRetries = 0;
+            beginAttempt(false);
+        });
+    }
 
-            try {
-                recognizer = createBestRecognizer(ctx, prefs.isVoiceOfflineOnly());
-                if (recognizer == null) {
-                    listening = false;
-                    smoothedRms = 0f;
-                    callback.onVoiceRms(0f);
-                    callback.onVoiceStateChanged(false, null);
-                    callback.onVoiceNeedForegroundFallback();
-                    return;
-                }
-                recognizer.setRecognitionListener(new ListenerImpl(this, mySession));
+    /** Starts listening on the current rung. {@code resumed} keeps the bar quiet between hands-free phrases. */
+    private void beginAttempt(boolean resumed) {
+        final int engine = ladder[rung];
+        // Tear down any prior session before creating a fresh recognizer
+        final int mySession = ++sessionSeq;
+        finalizing = false;
+        cancelWatchdogs();
+        destroyRecognizerOnMain();
 
-                activeAudioFocus = requestDictationAudioFocus(ctx);
-                Intent intent = buildRecognizerIntent(ctx, prefs.isVoiceOfflineOnly());
-                lastPartial = "";
-                readyReceived = false;
-                gotAudioOrSpeech = false;
-                sustainedRmsFrames = 0;
-                smoothedRms = 0f;
-                startMs = SystemClock.elapsedRealtime();
-                listening = true;
-
-                callback.onVoiceRms(0f);
-                callback.onVoiceStateChanged(true, "MIC LIVE — SPEAK");
-                armStartWatchdog(mySession);
-                armMaxSessionWatchdog(mySession);
-                recognizer.startListening(intent);
-            } catch (Throwable t) {
-                sessionSeq++;
-                finalizing = false;
-                cancelWatchdogs();
-                destroyRecognizerOnMain();
+        try {
+            recognizer = VoiceEngines.create(ctx, engine);
+            if (recognizer == null) {
+                if (advance()) return;
                 listening = false;
                 smoothedRms = 0f;
-                lastPartial = "";
                 callback.onVoiceRms(0f);
                 callback.onVoiceStateChanged(false, null);
                 callback.onVoiceNeedForegroundFallback();
+                return;
             }
-        });
+            recognizer.setRecognitionListener(new ListenerImpl(this, mySession));
+
+            activeAudioFocus = requestDictationAudioFocus(ctx);
+            Intent intent = buildRecognizerIntent(ctx, engine != VoiceEngines.ONLINE);
+            lastPartial = "";
+            readyReceived = false;
+            gotAudioOrSpeech = false;
+            sustainedRmsFrames = 0;
+            smoothedRms = 0f;
+            startMs = SystemClock.elapsedRealtime();
+            listening = true;
+
+            callback.onVoiceRms(0f);
+            callback.onVoiceStateChanged(true, resumed ? "KEEP TALKING" : "OPENING MIC...");
+            armStartWatchdog(mySession);
+            armMaxSessionWatchdog(mySession);
+            recognizer.startListening(intent);
+        } catch (Throwable t) {
+            sessionSeq++;
+            finalizing = false;
+            cancelWatchdogs();
+            destroyRecognizerOnMain();
+            listening = false;
+            smoothedRms = 0f;
+            lastPartial = "";
+            callback.onVoiceRms(0f);
+            callback.onVoiceStateChanged(false, null);
+            callback.onVoiceNeedForegroundFallback();
+        }
+    }
+
+    /** Moves to the next engine after one failed to start. False when there is nothing left to try. */
+    private boolean advance() {
+        VoiceEngines.markBad(ladder[rung]);
+        if (rung + 1 >= ladder.length) return false;
+        rung++;
+        beginAfterSettle(false);
+        return true;
+    }
+
+    /** Same engine again after a "busy" reply, which only means the last session is still closing. */
+    private boolean retryBusy() {
+        if (busyRetries >= VoiceEngines.MAX_BUSY_RETRIES) return false;
+        busyRetries++;
+        beginAfterSettle(handsFreeRunning);
+        return true;
+    }
+
+    private void beginAfterSettle(boolean resumed) {
+        final int mySession = ++sessionSeq;
+        cancelWatchdogs();
+        destroyRecognizerOnMain();
+        listening = true; // STOP must still work during the gap
+        mainHandler.postDelayed(() -> {
+            if (!released && listening && mySession == sessionSeq) beginAttempt(resumed);
+        }, VoiceEngines.SETTLE_MS);
     }
 
     public void stop(boolean commitPartialIfNeeded) {
@@ -346,6 +394,7 @@ public final class VoiceController {
         }
         startWatchdog = () -> {
             if (released || mySession != sessionSeq || !listening || readyReceived || gotAudioOrSpeech) return;
+            if (advance()) return;
             // Background IME recognizer hung without ever becoming ready -> foreground fallback
             sessionSeq++;
             listening = false;
@@ -573,8 +622,8 @@ public final class VoiceController {
         String lang = Locale.getDefault().toLanguageTag();
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang);
         intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L);
-        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800);
+        intent.putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500);
         if (preferOffline) {
             intent.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true);
         }
@@ -1025,7 +1074,8 @@ public final class VoiceController {
                 c.startWatchdog = null;
             }
             c.armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
-            c.callback.onVoiceStateChanged(true, "SPEAK NOW");
+            c.callback.onVoiceStateChanged(true,
+                    VoiceEngines.readyLabel(c.ladder[c.rung], c.prefs.isVoiceOfflineOnly()));
         }
 
         @Override
@@ -1082,6 +1132,11 @@ public final class VoiceController {
             if (c == null) return;
             boolean wasFinalizing = c.finalizing;
             long elapsed = SystemClock.elapsedRealtime() - c.startMs;
+            if (!wasFinalizing && !c.gotAudioOrSpeech && VoiceEngines.isBusy(error) && c.retryBusy()) return;
+            if (!wasFinalizing && c.lastPartial.trim().isEmpty()
+                    && VoiceEngines.shouldAdvance(error, c.gotAudioOrSpeech, elapsed) && c.advance()) {
+                return;
+            }
             c.sessionSeq++;
             c.listening = false;
             c.finalizing = false;
@@ -1118,6 +1173,14 @@ public final class VoiceController {
                 return;
             }
 
+            if (c.handsFreeRunning && (error == SpeechRecognizer.ERROR_NO_MATCH
+                    || error == SpeechRecognizer.ERROR_SPEECH_TIMEOUT)) {
+                // Silence after a phrase simply ends a hands-free run
+                c.handsFreeRunning = false;
+                c.callback.onVoiceStateChanged(false, null);
+                return;
+            }
+
             boolean quickSilentFailure = !c.gotAudioOrSpeech && elapsed < 1200L
                     && error != SpeechRecognizer.ERROR_NETWORK
                     && error != SpeechRecognizer.ERROR_NETWORK_TIMEOUT;
@@ -1135,6 +1198,7 @@ public final class VoiceController {
         public void onResults(Bundle results) {
             VoiceController c = activeOwner();
             if (c == null) return;
+            final boolean stopRequested = c.finalizing;
             c.sessionSeq++;
             c.listening = false;
             c.finalizing = false;
@@ -1164,6 +1228,13 @@ public final class VoiceController {
                 String out = formatSpokenText(best, c.prefs.isVoiceSmartPunct());
                 if (!out.isEmpty()) {
                     c.callback.onVoiceFinal(out);
+                    // onVoiceFinal can hide or release the keyboard, so re-check before reopening the mic
+                    if (!stopRequested && !c.released && c.prefs.isVoiceHandsFree() && c.hostReady()) {
+                        c.handsFreeRunning = true;
+                        c.busyRetries = 0;
+                        c.beginAfterSettle(true);
+                        return;
+                    }
                 }
             }
             c.callback.onVoiceStateChanged(false, null);

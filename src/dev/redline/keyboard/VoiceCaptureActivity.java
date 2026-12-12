@@ -98,6 +98,9 @@ public final class VoiceCaptureActivity extends Activity {
     private long startMs = 0L;
     private long permRequestStartMs = 0L;
     private int sessionSeq = 0;
+    private int[] ladder = null;
+    private int rung = 0;
+    private int busyRetries = 0;
     private float smoothedRms = 0f;
     private float dp;
 
@@ -326,7 +329,10 @@ public final class VoiceCaptureActivity extends Activity {
     private void updateModeChipAppearance() {
         if (modeChip == null || activeTheme == null) return;
         boolean offline = prefs.isVoiceOfflineOnly();
-        modeChip.setText(offline ? "OFFLINE" : "AUTO");
+        // Show where the audio really goes, not just what was asked for
+        boolean wentOnline = offline && ladder != null && ladder[rung] == VoiceEngines.ONLINE;
+        if (wentOnline) offline = false;
+        modeChip.setText(wentOnline ? "ONLINE" : offline ? "OFFLINE" : "AUTO");
         modeChip.setTextColor(offline ? activeTheme.accentPrimary : activeTheme.hintText);
         GradientDrawable d = new GradientDrawable();
         d.setColor(activeTheme.specialKeyBg);
@@ -349,6 +355,7 @@ public final class VoiceCaptureActivity extends Activity {
         finalizing = false;
         restoredPrefix = "";
         lastPartial = "";
+        ladder = null;
         if (liveTextTv != null) liveTextTv.setText("Listening...");
         if (statusTv != null) statusTv.setText("RESTARTING MIC...");
         startFlow(false);
@@ -378,9 +385,17 @@ public final class VoiceCaptureActivity extends Activity {
         }
         startMs = SystemClock.elapsedRealtime();
 
-        final boolean preferOffline = prefs.isVoiceOfflineOnly();
-        recognizer = VoiceController.createBestRecognizer(this, preferOffline);
+        if (ladder == null) {
+            ladder = VoiceEngines.plan(this, prefs.isVoiceOfflineOnly());
+            rung = 0;
+            busyRetries = 0;
+        }
+        final int engine = ladder[rung];
+        updateModeChipAppearance();
+        final boolean preferOffline = engine != VoiceEngines.ONLINE;
+        recognizer = VoiceEngines.create(this, engine);
         if (recognizer == null) {
+            if (advance(preserveTranscript)) return;
             launchSystemIntentFallback(preferOffline);
             return;
         }
@@ -398,6 +413,33 @@ public final class VoiceCaptureActivity extends Activity {
             destroyRecOnMain();
             launchSystemIntentFallback(preferOffline);
         }
+    }
+
+    /** Moves to the next engine after one failed to start. False when there is nothing left to try. */
+    private boolean advance(boolean preserveTranscript) {
+        if (ladder == null) return false;
+        VoiceEngines.markBad(ladder[rung]);
+        if (rung + 1 >= ladder.length) return false;
+        rung++;
+        beginAfterSettle(preserveTranscript);
+        return true;
+    }
+
+    /** Same engine again after a "busy" reply, which only means the last session is still closing. */
+    private boolean retryBusy() {
+        if (busyRetries >= VoiceEngines.MAX_BUSY_RETRIES) return false;
+        busyRetries++;
+        beginAfterSettle(!lastPartial.trim().isEmpty());
+        return true;
+    }
+
+    private void beginAfterSettle(boolean preserveTranscript) {
+        final int mySession = ++sessionSeq;
+        cancelWatchdogs();
+        destroyRecOnMain();
+        mainHandler.postDelayed(() -> {
+            if (!completed && mySession == sessionSeq) beginListening(preserveTranscript);
+        }, VoiceEngines.SETTLE_MS);
     }
 
     private void launchSystemIntentFallback(boolean preferOffline) {
@@ -600,6 +642,7 @@ public final class VoiceCaptureActivity extends Activity {
         cancelStartWatchdog();
         startWatchdog = () -> {
             if (mySession != sessionSeq || completed || readyReceived || gotAudioOrSpeech) return;
+            if (advance(!lastPartial.trim().isEmpty())) return;
             launchSystemIntentFallback(preferOffline);
         };
         mainHandler.postDelayed(startWatchdog, START_READY_TIMEOUT_MS);
@@ -751,7 +794,8 @@ public final class VoiceCaptureActivity extends Activity {
             a.readyReceived = true;
             a.cancelStartWatchdog();
             a.armIdleWatchdog(mySession, IDLE_SILENCE_TIMEOUT_MS);
-            if (a.statusTv != null) a.statusTv.setText("MIC LIVE — SPEAK NOW");
+            if (a.statusTv != null) a.statusTv.setText(
+                    VoiceEngines.readyLabel(a.ladder[a.rung], a.prefs.isVoiceOfflineOnly()));
         }
 
         @Override
@@ -807,6 +851,11 @@ public final class VoiceCaptureActivity extends Activity {
             if (a == null) return;
             boolean wasFinalizing = a.finalizing;
             long elapsed = SystemClock.elapsedRealtime() - a.startMs;
+            if (!wasFinalizing && !a.gotAudioOrSpeech && VoiceEngines.isBusy(error) && a.retryBusy()) return;
+            if (!wasFinalizing && a.lastPartial.trim().isEmpty()
+                    && VoiceEngines.shouldAdvance(error, a.gotAudioOrSpeech, elapsed) && a.advance(false)) {
+                return;
+            }
             a.sessionSeq++;
             a.finalizing = false;
             a.cancelWatchdogs();
@@ -838,6 +887,7 @@ public final class VoiceCaptureActivity extends Activity {
         public void onResults(Bundle results) {
             VoiceCaptureActivity a = active();
             if (a == null) return;
+            boolean stopRequested = a.finalizing;
             a.sessionSeq++;
             a.finalizing = false;
             a.cancelWatchdogs();
@@ -855,7 +905,13 @@ public final class VoiceCaptureActivity extends Activity {
                     }
                 }
             }
-            if (best != null) {
+            if (best != null && !stopRequested && a.prefs.isVoiceHandsFree()) {
+                // Hands-free: bank this phrase and keep listening until silence or INSERT
+                a.lastPartial = a.combineWithPrefix(best);
+                a.restoredPrefix = a.lastPartial;
+                a.busyRetries = 0;
+                a.beginAfterSettle(true);
+            } else if (best != null) {
                 a.deliverAndClose(a.combineWithPrefix(best));
             } else if (!a.lastPartial.trim().isEmpty()) {
                 a.deliverAndClose(a.lastPartial);

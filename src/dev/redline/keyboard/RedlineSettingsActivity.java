@@ -144,6 +144,8 @@ public final class RedlineSettingsActivity extends Activity {
     private TextView step2Badge;
     private TextView step3Badge;
     private Button micBtn;
+    private VoiceEngines.Pack voicePack;
+    private boolean voicePackCanDownload = false;
 
     private LinearLayout themeGrid;
     private LinearLayout fontGrid;
@@ -221,6 +223,10 @@ public final class RedlineSettingsActivity extends Activity {
     @Override
     protected void onDestroy() {
         if (prefs != null) prefs.unregisterListener(studioPrefListener);
+        if (voicePack != null) {
+            voicePack.close();
+            voicePack = null;
+        }
         if (bgExecutor != null) {
             bgExecutor.shutdownNow();
             bgExecutor = null;
@@ -282,6 +288,7 @@ public final class RedlineSettingsActivity extends Activity {
         if (hasFocus) {
             updateImeStatus();
             updateMicButton();
+            if (voicePack != null) voicePack.check(); // back from Google's download screen
         }
     }
 
@@ -1215,8 +1222,21 @@ public final class RedlineSettingsActivity extends Activity {
                 "Opens floating neon mic HUD (guaranteed on Android 13+ ROMs)",
                 prefs.isVoiceForegroundMode(), t, true, prefs::setVoiceForegroundMode);
         addToggleRow(voiceCard, "Prefer On-Device Offline Voice",
-                "Request strictly local speech recognition when installed",
-                prefs.isVoiceOfflineOnly(), t, false, prefs::setVoiceOfflineOnly);
+                "Uses the offline pack when it is installed, otherwise goes online and says so",
+                prefs.isVoiceOfflineOnly(), t, true, prefs::setVoiceOfflineOnly);
+        TextView[] packPill = new TextView[1];
+        packPill[0] = addActionRow(voiceCard, "Offline Voice Pack", "Checking…", t, true, v -> {
+            if (voicePack != null && voicePackCanDownload) voicePack.download();
+        });
+        if (voicePack != null) voicePack.close();
+        voicePack = new VoiceEngines.Pack(this, (label, canDownload) -> {
+            voicePackCanDownload = canDownload;
+            packPill[0].setText(label);
+        });
+        voicePack.check();
+        addToggleRow(voiceCard, "Hands-Free Dictation",
+                "Keeps listening between sentences until you stop or go quiet. Say 'scratch that' to undo",
+                prefs.isVoiceHandsFree(), t, false, prefs::setVoiceHandsFree);
         root.addView(voiceCard);
 
         // ── A2: sizing & layouts ── (true dp geometry; replaces the old "Keyboard Height %" slider)
