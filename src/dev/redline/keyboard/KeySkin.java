@@ -384,6 +384,11 @@ final class KeySkin {
     private float lastFrameWidth = -1f;
     private float holoMatrixWidth = -1f;
     private boolean sweepVisibleThisFrame = false;
+    private float sweepLeft = 0f, sweepRight = 0f;
+    /** The host turns this off while the board rests, so an untouched keyboard stops drawing. */
+    boolean sweepAwake = true;
+    /** Set while the host records its static deck; it then paints the beam itself with drawSweep(). */
+    boolean sweepDeferred = false;
 
     KeySkin(float dp) {
         this.dp = Math.max(0.5f, dp);
@@ -452,7 +457,7 @@ final class KeySkin {
             holoMatrixWidth = this.viewWidth;
         }
 
-        if (sweep) {
+        if (sweep && sweepAwake) {
             long phaseMs = Math.floorMod(now, SWEEP_PERIOD_MS);
             if (phaseMs < SWEEP_ACTIVE_MS) {
                 ensureSweep();
@@ -462,6 +467,8 @@ final class KeySkin {
                 m.setScale(band, band);
                 m.postTranslate(x, 0f);
                 sweepShader.setLocalMatrix(m);
+                sweepLeft = x - band * 2f;
+                sweepRight = x + band * 2f;
                 sweepVisibleThisFrame = true;
             } else {
                 sweepVisibleThisFrame = false;
@@ -488,6 +495,22 @@ final class KeySkin {
         return (pressFx == FX_RIPPLE || pressFx == FX_BURST || pressFx == FX_RING || pressFx == FX_SHATTER
                 || pressFx == FX_IMPLODE || pressFx == FX_SHOCKWAVE || pressFx == FX_PRISM_SPLIT
                 || pressFx == FX_ARC_BOLT || pressFx == FX_SIGIL) ? 380L : 140L;
+    }
+
+    boolean sweepVisible() {
+        return sweep && sweepVisibleThisFrame && sweepShader != null;
+    }
+
+    /** True when the beam overlaps this horizontal span, so keys outside it can be skipped. */
+    boolean sweepTouches(float left, float right) {
+        return right >= sweepLeft && left <= sweepRight;
+    }
+
+    void drawSweep(Canvas c, Path keyPath) {
+        tex.setShader(sweepShader);
+        tex.setAlpha(255);
+        c.drawPath(keyPath, tex);
+        tex.setShader(null);
     }
 
     boolean animates() {
@@ -913,12 +936,7 @@ final class KeySkin {
             c.drawPath(tmp, stroke);
             c.restore();
         }
-        if (sweep && sweepVisibleThisFrame && sweepShader != null) {
-            tex.setShader(sweepShader);
-            tex.setAlpha(255);
-            c.drawPath(work, tex);
-            tex.setShader(null);
-        }
+        if (!sweepDeferred && sweepVisible()) drawSweep(c, work);
         if (border > 0 || emphasise || texture == TX_RIMLIGHT) {
             stroke.setShader(null);
             if (texture == TX_RIMLIGHT) {

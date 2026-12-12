@@ -259,6 +259,10 @@ public final class RedlineKeyboardView extends ViewGroup {
     // ── A3: motion ──
     private final RedlineMotion motion;
     private final Runnable ambientTick = this::invalidate;
+    // The sweep beam runs at 30 fps and rests once the keyboard has gone untouched for a while
+    private static final long SWEEP_FRAME_MS = 33L;
+    private static final long SWEEP_REST_MS = 20000L;
+    private long lastTouchMs = SystemClock.uptimeMillis();
     private boolean showAltHints = true;
     private boolean numberRow = true;
     private boolean swipeTypingEnabled = true;
@@ -644,9 +648,12 @@ public final class RedlineKeyboardView extends ViewGroup {
             cancelAllActivity();
             motion.onHidden(); // ── A3: motion ──
             lastFrameTimeMs = 0L;
-        } else if (voiceListening) {
-            lastFrameTimeMs = 0L;
-            postInvalidateOnAnimation();
+        } else {
+            lastTouchMs = SystemClock.uptimeMillis(); // a freshly shown keyboard gets its beam back
+            if (voiceListening) {
+                lastFrameTimeMs = 0L;
+                postInvalidateOnAnimation();
+            }
         }
     }
 
@@ -2350,7 +2357,6 @@ public final class RedlineKeyboardView extends ViewGroup {
     private boolean canUseStaticDeckCache() {
         return panelMode == PanelMode.NONE
                 && !voiceListening
-                && !skin.animates()
                 && !deckFx.animatesBackdrop()
                 && !motion.blocksDeckCache() // ── A3: motion ──
                 && !studioEdit && !studioAny // KEYSTUDIO: moved keys may overlap cells
@@ -2417,7 +2423,34 @@ public final class RedlineKeyboardView extends ViewGroup {
         return true;
     }
 
+    /** Paints the sweep beam over the cached deck, touching only the few keys under it. */
+    private void drawSweepOverlay(Canvas c, float radius) {
+        float gapHalf = skin.gapDp > 0 ? skin.gapDp * dp * 0.5f : 0f;
+        for (int r = 0; r < rows.size(); r++) {
+            List<KeySpec> row = rows.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                KeySpec k = row.get(i);
+                if (k == pressedKey || k.drawRect.isEmpty()
+                        || !skin.sweepTouches(k.drawRect.left, k.drawRect.right)) continue;
+                keyFace.set(k.drawRect);
+                if (gapHalf > 0f) keyFace.inset(gapHalf, gapHalf);
+                if (keyFace.isEmpty()) continue;
+                skin.path(keyOutline, keyFace, radius);
+                skin.drawSweep(c, keyOutline);
+            }
+        }
+    }
+
     private void drawStaticDeckContents(Canvas c, int w, int h, long now) {
+        skin.sweepDeferred = true;
+        try {
+            recordStaticDeck(c, w, h, now);
+        } finally {
+            skin.sweepDeferred = false;
+        }
+    }
+
+    private void recordStaticDeck(Canvas c, int w, int h, long now) {
         pDeck.setColor(theme.deckBg);
         c.drawRect(0, 0, w, h, pDeck);
         deckFx.drawBackdrop(c, keyAreaRect.left, keyAreaRect.top, keyAreaRect.right, h, theme, neonFactor, now);
@@ -2481,6 +2514,8 @@ public final class RedlineKeyboardView extends ViewGroup {
                 : 0.00833f;
         lastFrameTimeMs = now;
 
+        boolean sweepOn = animatorsEnabled() && skin.animates() && now - lastTouchMs < SWEEP_REST_MS;
+        skin.sweepAwake = sweepOn;
         // O(1)/frame shader matrix update inside KeySkin
         skin.beginFrame(now, w);
         // ── A3: motion ──
@@ -2602,6 +2637,8 @@ public final class RedlineKeyboardView extends ViewGroup {
                 deckFx.drawCadenceRail(c, toolbarRect, theme, neonFactor, false, incognito);
             }
 
+            if (skin.sweepVisible()) drawSweepOverlay(c, radius);
+
             // Redraw ONLY animating/glowing keys & currently pressed key over cleared bounds
             if (hasAnyGlow || hasAnySpring) {
                 for (int i = 0; i < MAX_GLOW_SLOTS; i++) {
@@ -2689,8 +2726,7 @@ public final class RedlineKeyboardView extends ViewGroup {
         // ── A3: motion ── impacts, embers, swipe afterimage, combo heat, word fly-up, panel-return veil
         if (motion.drawKeyboardOverlays(c, theme, keyAreaRect, toolbarRect, neonFactor)) needsNextFrame = true;
 
-        if (skin.animates()
-                || (hasActiveKey && (skin.pressFx == KeySkin.FX_GLITCH || skin.pressFx == KeySkin.FX_ARC_BOLT
+        if ((hasActiveKey && (skin.pressFx == KeySkin.FX_GLITCH || skin.pressFx == KeySkin.FX_ARC_BOLT
                         || skin.pressFx == KeySkin.FX_SIGIL))) { // ── A3: motion ── ambient backdrop moved to fps-capped tick below
             needsNextFrame = true;
         }
@@ -2729,6 +2765,9 @@ public final class RedlineKeyboardView extends ViewGroup {
             long ambientDelay = deckFx.ambientFrameDelayMs();
             if (ambientDelay <= 0L) needsNextFrame = true;
             else postOnAnimationDelayed(ambientTick, ambientDelay);
+        } else if (!needsNextFrame && sweepOn) {
+            // Sleep through the gap between beams instead of redrawing an unchanged deck
+            postOnAnimationDelayed(ambientTick, Math.max(SWEEP_FRAME_MS, skin.nextSweepWakeMs(now)));
         }
 
         if (studioEdit) drawStudioOverlay(c); // KEYSTUDIO
@@ -2766,6 +2805,19 @@ public final class RedlineKeyboardView extends ViewGroup {
             if (devBarKeys.get(i) == k) return true;
         }
         return false;
+    }
+
+    /** Vector mic in the theme colour; the emoji glyph rendered tiny, grey and different on every phone. */
+    private void drawMicIcon(Canvas c, RectF r, int color) {
+        float u = Math.min(r.width(), r.height()) / 24f;
+        float cx = r.centerX(), cy = r.centerY();
+        pFill.setColor(color);
+        c.drawRoundRect(cx - 3.2f * u, cy - 8.5f * u, cx + 3.2f * u, cy + 2.5f * u, 3.2f * u, 3.2f * u, pFill);
+        pStroke.setColor(color);
+        pStroke.setStrokeWidth(1.9f * u);
+        c.drawArc(cx - 6f * u, cy - 6.5f * u, cx + 6f * u, cy + 5.5f * u, 0f, 180f, false, pStroke);
+        c.drawLine(cx, cy + 5.5f * u, cx, cy + 8.5f * u, pStroke);
+        c.drawLine(cx - 3.4f * u, cy + 8.5f * u, cx + 3.4f * u, cy + 8.5f * u, pStroke);
     }
 
     private void drawToolbar(Canvas c, long now, float dt, boolean staticIdleOnly) {
@@ -2905,7 +2957,8 @@ public final class RedlineKeyboardView extends ViewGroup {
             boolean scriptBtn = "SCRIPT".equals(b.id);
             Typeface prevFace = pSmall.getTypeface();
             if (scriptBtn) pSmall.setTypeface(faceFor(b.label, prevFace));
-            c.drawText(b.label, b.rect.centerX(), b.rect.centerY() + b.baselineOffset, pSmall);
+            if (isVoiceBtn) drawMicIcon(c, b.rect, pSmall.getColor());
+            else c.drawText(b.label, b.rect.centerX(), b.rect.centerY() + b.baselineOffset, pSmall);
             if (scriptBtn) pSmall.setTypeface(prevFace);
 
             if (edit && textEditingShortcut.isFocused()) {
@@ -4299,6 +4352,8 @@ public final class RedlineKeyboardView extends ViewGroup {
         float x = e.getX(idx);
         float y = e.getY(idx);
 
+        if (action == MotionEvent.ACTION_DOWN) lastTouchMs = e.getEventTime();
+
         if (studioEdit) return handleStudioTouch(e, action, x, y); // KEYSTUDIO
 
         // Route touches cleanly when an inline panel is open (zero fall-through to keys underneath!)
@@ -5296,6 +5351,8 @@ public final class RedlineKeyboardView extends ViewGroup {
 
         Api29DeckNode() {
             this.node = new RenderNode("RedlineIdleDeck");
+            // Rasterise the idle deck once into a GPU texture; otherwise every frame replays all its key paths
+            this.node.setUseCompositingLayer(true, null);
         }
 
         boolean hasDisplayList() {

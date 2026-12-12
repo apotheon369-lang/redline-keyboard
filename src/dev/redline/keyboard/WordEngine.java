@@ -279,6 +279,7 @@ public final class WordEngine {
             "ssd", "usb", "vpn", "dns", "tcp", "udp", "tls", "jwt", "oauth", "grpc",
             "wasm", "llvm", "cuda", "gg", "wp", "fr", "rn", "dm", "smh", "ngl",
             "fyi", "afk", "wip", "nvm", "irl", "tldr", "diy", "wtf", "bro", "bruh",
+            "redline", "sith", "apk", "apks", "adb", "termux", "tonite", "thx", "pls", "kb", "wifi", "repo", "repos",
             "fam", "vibe", "vibes", "legit", "lowkey", "highkey", "sus", "yeet"
     };
 
@@ -416,6 +417,11 @@ public final class WordEngine {
         QUICK_FIX.put("beleive", "believe");
         QUICK_FIX.put("wierd", "weird");
         QUICK_FIX.put("alot", "a lot");
+        QUICK_FIX.put("infact", "in fact");
+        QUICK_FIX.put("thankyou", "thank you");
+        QUICK_FIX.put("ofthe", "of the");
+        QUICK_FIX.put("yuo", "you");
+        QUICK_FIX.put("tounge", "tongue");
 
         // Ambiguous contractions: autocorrect on lowercase/Titlecase, skip on ALL-CAPS (ID/IM/ILL),
         // contextual disambiguation via prevWord, and honor 1-tap Backspace undo (userBoost >= 2)
@@ -1314,6 +1320,11 @@ public final class WordEngine {
         String best = findBestCorrection(low, normPrev, snap, geoLut, scratch);
         float bestEd = scratch.lastBestEd;
 
+        if (!hasApostrophe && low.length() >= 5 && (best == null || bestEd > 0.72f)) {
+            String swapped = unswapNeighbours(low, snap);
+            if (swapped != null) return applyCase(snap.display(swapped), firstUpper, allUpper);
+        }
+
         if (!hasApostrophe && low.length() >= 4 && (best == null || bestEd > 0.72f)) {
             String split = findBestSpaceSplit(low, snap);
             if (split != null) {
@@ -1658,6 +1669,28 @@ public final class WordEngine {
 
     // ===================== BANDED PROXIMITY DP + BITMASK PRUNING + SPLIT RECOVERY =====================
 
+    /** Two swapped neighbours ("overhual") point at one word even when it is too rare for the fuzzy search. */
+    private String unswapNeighbours(String low, DictSnapshot snap) {
+        String best = null;
+        int bestRank = RARE_VALID_RANK;
+        char[] cs = low.toCharArray();
+        for (int i = 1; i < cs.length; i++) {
+            if (cs[i] == cs[i - 1]) continue;
+            char t = cs[i];
+            cs[i] = cs[i - 1];
+            cs[i - 1] = t;
+            String cand = new String(cs);
+            cs[i - 1] = cs[i];
+            cs[i] = t;
+            Integer rank = snap.wordRank.get(cand);
+            if (rank != null && rank < bestRank && !isBlocked(cand)) {
+                bestRank = rank;
+                best = cand;
+            }
+        }
+        return best;
+    }
+
     private String findBestCorrection(String low, String normPrev, DictSnapshot snap,
                                       GeoLut lut, DpScratch scratch) {
         scratch.lastBestEd = Float.MAX_VALUE;
@@ -1876,7 +1909,7 @@ public final class WordEngine {
 
                 // Adjacent character transposition
                 if (i > 1 && j > 1 && ca == cbPrev && caPrev == cb) {
-                    float tr = prev2[j - 2] + 0.55f;
+                    float tr = prev2[j - 2] + 0.42f;
                     if (tr < v) v = tr;
                 }
 

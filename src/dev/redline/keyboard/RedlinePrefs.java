@@ -46,6 +46,7 @@ public final class RedlinePrefs {
     public static final String KEY_NEXT_WORD = "next_word_predict";       // default true
     public static final String KEY_VOICE_OFFLINE = "voice_offline";       // default false
     public static final String KEY_VOICE_SMART_PUNCT = "voice_smart_punct"; // default true
+    public static final String KEY_VOICE_HANDS_FREE = "voice_hands_free"; // default false
     public static final String KEY_VOICE_FG_MODE = "voice_fg_mode";       // default false (auto-fallback)
     public static final String KEY_HEIGHT_PCT = "height_pct";             // 85..130 (default 104)
     public static final String KEY_NUMBER_ROW = "number_row";             // default true
@@ -124,6 +125,7 @@ public final class RedlinePrefs {
             KEY_VOICE_OFFLINE,
             KEY_VOICE_SMART_PUNCT,
             KEY_VOICE_FG_MODE,
+            KEY_VOICE_HANDS_FREE,
             KEY_NUMBER_ROW,
             KEY_DEV_BAR_DEFAULT,
             KEY_AUTO_DEV_TERMUX,
@@ -455,6 +457,14 @@ public final class RedlinePrefs {
 
     public void setVoiceSmartPunct(boolean v) {
         applyAndSync(sp.edit().putBoolean(KEY_VOICE_SMART_PUNCT, v));
+    }
+
+    public boolean isVoiceHandsFree() {
+        return cache.snapshot.voiceHandsFree;
+    }
+
+    public void setVoiceHandsFree(boolean v) {
+        applyAndSync(sp.edit().putBoolean(KEY_VOICE_HANDS_FREE, v));
     }
 
     public boolean isVoiceForegroundMode() {
@@ -1163,6 +1173,7 @@ public final class RedlinePrefs {
         final boolean voiceOffline;
         final boolean voiceSmartPunct;
         final boolean voiceFgMode;
+        final boolean voiceHandsFree;
         final int heightPct;
         final boolean numberRow;
         final boolean devBarDefault;
@@ -1229,6 +1240,7 @@ public final class RedlinePrefs {
             this.voiceOffline = safeGetBoolean(sp, KEY_VOICE_OFFLINE, false);
             this.voiceSmartPunct = safeGetBoolean(sp, KEY_VOICE_SMART_PUNCT, true);
             this.voiceFgMode = safeGetBoolean(sp, KEY_VOICE_FG_MODE, false);
+            this.voiceHandsFree = safeGetBoolean(sp, KEY_VOICE_HANDS_FREE, false);
             this.heightPct = clamp(safeGetInt(sp, KEY_HEIGHT_PCT, 104), 85, 130);
             this.numberRow = safeGetBoolean(sp, KEY_NUMBER_ROW, true);
             this.devBarDefault = safeGetBoolean(sp, KEY_DEV_BAR_DEFAULT, false);
