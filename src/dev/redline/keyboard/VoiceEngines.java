@@ -100,6 +100,30 @@ final class VoiceEngines {
         return VoiceController.createBestRecognizer(ctx, false);
     }
 
+    private static final java.util.regex.Pattern SCRATCH_TAIL =
+            java.util.regex.Pattern.compile(".*\\S[\\s,.;!?]+scratch that[\\s.!?]*",
+                    java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.DOTALL);
+
+    /** The whole phrase is the undo command. */
+    static boolean isScratch(String text) {
+        String t = text == null ? "" : text.toLowerCase(Locale.US).replaceAll("[^a-z ]", "").trim();
+        return t.equals("scratch that");
+    }
+
+    /** A longer phrase that ends by taking itself back. */
+    static boolean endsWithScratch(String text) {
+        return text != null && !isScratch(text) && SCRATCH_TAIL.matcher(text).matches();
+    }
+
+    /** Characters as a person sees them, which is what one backspace removes. */
+    static int countCharacters(String text) {
+        java.text.BreakIterator it = java.text.BreakIterator.getCharacterInstance();
+        it.setText(text);
+        int n = 0;
+        while (it.next() != java.text.BreakIterator.DONE) n++;
+        return n;
+    }
+
     /** What the user sees while this engine listens. Says so when an offline request had to go online. */
     static String readyLabel(int engine, boolean preferOffline) {
         if (engine != ONLINE) return "SPEAK NOW · OFFLINE";

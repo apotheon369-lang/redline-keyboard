@@ -86,6 +86,7 @@ public final class VoiceCaptureActivity extends Activity {
 
     private String lastPartial = "";
     private String restoredPrefix = "";
+    private final java.util.ArrayDeque<String> bankedPrefixes = new java.util.ArrayDeque<>();
     private String originPkg = null;
     private int originFieldId = 0;
     private boolean launchedSystemFallback = false;
@@ -354,6 +355,7 @@ public final class VoiceCaptureActivity extends Activity {
         launchedSystemFallback = false;
         finalizing = false;
         restoredPrefix = "";
+        bankedPrefixes.clear();
         lastPartial = "";
         ladder = null;
         if (liveTextTv != null) liveTextTv.setText("Listening...");
@@ -370,6 +372,7 @@ public final class VoiceCaptureActivity extends Activity {
 
         if (!preserveTranscript) {
             restoredPrefix = "";
+            bankedPrefixes.clear();
             lastPartial = "";
         }
         readyReceived = false;
@@ -594,6 +597,8 @@ public final class VoiceCaptureActivity extends Activity {
         String p = piece != null ? piece.trim() : "";
         if (restoredPrefix == null || restoredPrefix.isEmpty()) return p;
         if (p.isEmpty()) return restoredPrefix;
+        if (VoiceEngines.endsWithScratch(p)) return restoredPrefix;
+        if (VoiceEngines.isScratch(p)) return bankedPrefixes.isEmpty() ? "" : bankedPrefixes.peekLast();
         return restoredPrefix + " " + p;
     }
 
@@ -603,6 +608,7 @@ public final class VoiceCaptureActivity extends Activity {
         sessionSeq++;
         finalizing = false;
         restoredPrefix = "";
+        bankedPrefixes.clear();
         lastPartial = "";
         cancelWatchdogs();
         destroyRecOnMain();
@@ -905,10 +911,15 @@ public final class VoiceCaptureActivity extends Activity {
                     }
                 }
             }
-            if (best != null && !stopRequested && a.prefs.isVoiceHandsFree()) {
+            boolean scratchInField = VoiceEngines.isScratch(best) && a.restoredPrefix.isEmpty();
+            if (best != null && !stopRequested && !scratchInField && a.prefs.isVoiceHandsFree()) {
                 // Hands-free: bank this phrase and keep listening until silence or INSERT
-                a.lastPartial = a.combineWithPrefix(best);
+                String before = a.restoredPrefix;
+                a.lastPartial = VoiceEngines.endsWithScratch(best) ? before : a.combineWithPrefix(best);
+                if (VoiceEngines.isScratch(best)) a.bankedPrefixes.pollLast();
+                else if (!a.lastPartial.equals(before)) a.bankedPrefixes.addLast(before);
                 a.restoredPrefix = a.lastPartial;
+                if (a.liveTextTv != null) a.liveTextTv.setText(a.lastPartial);
                 a.busyRetries = 0;
                 a.beginAfterSettle(true);
             } else if (best != null) {

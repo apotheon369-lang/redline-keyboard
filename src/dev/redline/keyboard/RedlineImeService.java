@@ -278,7 +278,12 @@ public final class RedlineImeService extends InputMethodService
     // Duplicate voice guard
     private String lastVoiceFinalText = "";
     private long lastVoiceFinalMs = 0L;
-    private String lastVoiceCommit = ""; // exact text of the last dictation, for "scratch that"
+    // Exact text of recent dictations, newest last, for "scratch that"
+    private final java.util.ArrayDeque<String> voiceHistory = new java.util.ArrayDeque<>();
+    private static final int MAX_VOICE_HISTORY = 10;
+    private static final int MAX_CONSOLE_SCRATCH = 500;
+    /** True while nothing has been typed, moved or refocused since the last dictation. */
+    private boolean voiceTailIntact = false;
 
     // Live streaming voice composing state
     private boolean voiceComposingActive = false;
@@ -1125,6 +1130,7 @@ public final class RedlineImeService extends InputMethodService
     }
 
     private void clearUndoAndSwipeState() {
+        voiceTailIntact = false;
         lastSwipedTotalChars = 0;
         lastSwipedCommittedText = null;
         lastSwipedHadLeadingSpace = false;
@@ -1264,7 +1270,10 @@ public final class RedlineImeService extends InputMethodService
 
         TextSnapshot snap = null;
         if (hasSelectionRange || (outsideEchoWindow && selectionChanged)) {
+            // A console's cursor report describes a stand-in buffer, not a real move by the user
+            boolean keepVoiceTail = voiceTailIntact && isConsoleField && !hasSelectionRange;
             clearUndoAndSwipeState();
+            voiceTailIntact = keepVoiceTail;
             lastSpaceMs = 0L;
         } else if (ic != null && (lastAutoFixCommittedText != null
                 || lastSwipedCommittedText != null
@@ -1591,9 +1600,19 @@ public final class RedlineImeService extends InputMethodService
             clearVoiceComposing(ic);
             return;
         }
-        if (isScratchCommand(formattedText) && scratchLastDictation(ic)) return;
         lastVoiceFinalText = formattedText;
         lastVoiceFinalMs = now;
+        if (VoiceEngines.endsWithScratch(formattedText)) {
+            // "...never mind, scratch that" in one breath: nothing was committed yet, so drop the phrase
+            clearVoiceComposing(ic);
+            if (keyboardView != null) keyboardView.showTransientBanner("SCRATCHED");
+            return;
+        }
+        if (VoiceEngines.isScratch(formattedText)) {
+            boolean done = scratchLastDictation(ic);
+            if (keyboardView != null) keyboardView.showTransientBanner(done ? "SCRATCHED" : "CAN'T SCRATCH THAT");
+            return;
+        }
 
         swipeGeneration.incrementAndGet();
         String out = formattedText;
@@ -1624,9 +1643,13 @@ public final class RedlineImeService extends InputMethodService
         String committed = (needSpace ? " " : "") + out + (addTrail ? " " : "");
         if (!safeCommitText(ic, committed, 1)) return;
         markSelfEdit(committed.length());
-        lastVoiceCommit = committed;
+        // In a console, older entries are only reachable while the text after them is all dictation
+        if (isConsoleField && !voiceTailIntact) voiceHistory.clear();
+        voiceHistory.addLast(committed);
+        if (voiceHistory.size() > MAX_VOICE_HISTORY) voiceHistory.pollFirst();
 
         clearUndoAndSwipeState();
+        voiceTailIntact = true;
         lastAutoTrailingSpace = addTrail;
         undoCommitUptimeMs = now;
         lastSpaceMs = 0L;
@@ -1639,22 +1662,25 @@ public final class RedlineImeService extends InputMethodService
         refreshSuggestionsWithBefore(ic, afterBefore);
     }
 
-    private static boolean isScratchCommand(String text) {
-        String t = text.toLowerCase(Locale.US).replaceAll("[^a-z ]", "").trim();
-        return t.equals("scratch that") || t.equals("delete that") || t.equals("undo that");
-    }
-
-    /** Removes the last dictation, but only when it is still right before the cursor. */
+    /** Removes the last dictation. False when it can't be sure that text is still before the cursor. */
     private boolean scratchLastDictation(InputConnection ic) {
-        String last = lastVoiceCommit;
-        if (last.isEmpty()) return false;
         clearVoiceComposing(ic);
+        String last = voiceHistory.peekLast();
+        if (last == null) return false;
+        if (isConsoleField) {
+            // Consoles don't report their text, so rely on nothing having been typed since.
+            // A line break may have run a command already, and that can't be backspaced.
+            if (!voiceTailIntact || last.indexOf('\n') >= 0 || last.length() > MAX_CONSOLE_SCRATCH) return false;
+            int taps = VoiceEngines.countCharacters(last);
+            voiceHistory.pollLast();
+            for (int i = 0; i < taps; i++) sendHardwareKey(ic, KeyEvent.KEYCODE_DEL, 0);
+            return true;
+        }
         CharSequence before = ic.getTextBeforeCursor(last.length(), 0);
         if (before == null || !last.contentEquals(before)) return false;
         if (!ic.deleteSurroundingText(last.length(), 0)) return false;
-        lastVoiceCommit = "";
+        voiceHistory.pollLast();
         lastAutoTrailingSpace = false;
-        if (keyboardView != null) keyboardView.showTransientBanner("SCRATCHED");
         return true;
     }
 
