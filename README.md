@@ -7,14 +7,14 @@
 
 <p align="center">
   <img alt="Price" src="https://img.shields.io/badge/price-%240%20forever-FF3855?style=for-the-badge">
-  <img alt="Version" src="https://img.shields.io/badge/version-6.1.0-C8102E?style=for-the-badge">
+  <img alt="Version" src="https://img.shields.io/badge/version-6.1.1-C8102E?style=for-the-badge">
   <img alt="Android" src="https://img.shields.io/badge/android-8.0%2B-00E676?style=for-the-badge&logo=android&logoColor=white">
   <img alt="Internet permission" src="https://img.shields.io/badge/internet%20permission-none-00F5FF?style=for-the-badge">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-FFB830?style=for-the-badge">
 </p>
 
 <p align="center">
-  <a href="https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.1.0/RedlineKeyboard-v6.1.0.apk"><b>Download APK (v6.1.0)</b></a> ·
+  <a href="https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.1.1/RedlineKeyboard-v6.1.1.apk"><b>Download APK (v6.1.1)</b></a> ·
   <a href="https://apotheon369-lang.github.io/redline-keyboard/"><b>Live demo &amp; install page</b></a> ·
   <a href="#features">Features</a> ·
   <a href="#privacy">Privacy</a> ·
@@ -38,8 +38,9 @@
 |:---:|:---:|:---:|:---:|
 | **$0** | **0** | **0** | **0** |
 
-## What's new in 6.1.0
+## What's new in 6.1
 
+- 💻 **6.1.1: voice typing works in terminals** that label their text box as a password, such as Termux. Real password fields still block it
 - 🎙️ **Voice that recovers:** if one speech engine can't run, Redline tries the next one, and says when an offline request had to go online
 - 📦 **Offline voice pack:** request Google's pack from Redline's settings
 - 🗣️ **Hands-free dictation** (off by default) and a "scratch that" voice command
@@ -93,36 +94,36 @@ You can check the privacy claim yourself in [`AndroidManifest.xml`](AndroidManif
 
 | | |
 |---|---|
-| **Version** | 6.1.0 |
+| **Version** | 6.1.1 |
 | **Platform** | Android 8.0+ (API 26), targets API 34 |
 | **APK size** | 2.2 MB |
 | **Dictionary** | 75,000 words + a 1,221-entry phrase table |
-| **Source** | 28 Java classes, 32,965 lines, no Gradle and no third-party libraries |
+| **Source** | 28 Java classes, 32,979 lines, no Gradle and no third-party libraries |
 | **Licence** | MIT (code) · SIL OFL / DejaVu (bundled fonts) |
 
 ## Install
 
-**Direct APK Download:** [RedlineKeyboard-v6.1.0.apk (2.3 MB)](https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.1.0/RedlineKeyboard-v6.1.0.apk) · [All Releases](https://github.com/apotheon369-lang/redline-keyboard/releases)
+**Direct APK Download:** [RedlineKeyboard-v6.1.1.apk (2.3 MB)](https://github.com/apotheon369-lang/redline-keyboard/releases/download/v6.1.1/RedlineKeyboard-v6.1.1.apk) · [All Releases](https://github.com/apotheon369-lang/redline-keyboard/releases)
 
-`SHA-256: 03c9d7d40928b62e3b9feb7ecba4bef8681ac99c3bbb7ad31b4dbe5b4abd2d69`
+`SHA-256: a92f0f7843c3e9884c6a075cd75ee4aca24ff459f58300ba0c96cf1744ed1d3d`
 
 ### 1. Allow "Install Unknown Apps" (by Phone Brand)
 
 - **Motorola (Moto — Android 11–15)**
-  1. Download `RedlineKeyboard-v6.1.0.apk` (tap **Download anyway** if Chrome warns you).
+  1. Download `RedlineKeyboard-v6.1.1.apk` (tap **Download anyway** if Chrome warns you).
   2. Open **Settings → Apps → Special app access → Install unknown apps**.
   3. Select **Chrome** (or **Files by Google**) → toggle **Allow from this source** **ON**.
-  4. Open **Files → Downloads**, tap `RedlineKeyboard-v6.1.0.apk`, and tap **Install**.
+  4. Open **Files → Downloads**, tap `RedlineKeyboard-v6.1.1.apk`, and tap **Install**.
 
 - **Samsung Galaxy (One UI 5 / 6 / 7)**
   1. *(One UI 6+ only)* Open **Settings → Security and privacy → Auto Blocker** and turn **Auto Blocker** **OFF** temporarily.
   2. Open **Settings → Apps → `⋮` (top right) → Special access → Install unknown apps**.
   3. Toggle **ON** for **Chrome**, **Samsung Internet**, or **My Files**.
-  4. Open **My Files → Downloads**, tap `RedlineKeyboard-v6.1.0.apk`, and tap **Install**.
+  4. Open **My Files → Downloads**, tap `RedlineKeyboard-v6.1.1.apk`, and tap **Install**.
   5. *(Optional)* Turn **Auto Blocker** back **ON** afterward.
 
 - **Google Pixel (Stock Android 11–16)**
-  1. Download `RedlineKeyboard-v6.1.0.apk` (tap **Download anyway** if prompted).
+  1. Download `RedlineKeyboard-v6.1.1.apk` (tap **Download anyway** if prompted).
   2. Open **Settings → Apps → Special app access → Install unknown apps**.
   3. Select **Chrome** (or **Files**) → toggle **Allow from this source** **ON**.
   4. Tap the finished download notification (or **Files → Downloads**) → tap **Install**.

@@ -223,6 +223,8 @@ public final class RedlineImeService extends InputMethodService
     private boolean isIncognitoField = false;   // IME_FLAG_NO_PERSONALIZED_LEARNING
     private boolean isTerminalField = false;
     private boolean isTerminalPackage = false;
+    /** A terminal's text box, including those that pose as a visible password to turn suggestions off. */
+    private boolean isConsoleField = false;
     private boolean isUrlOrEmail = false;
     private int alphaVariant = KeyboardLayouts.ALPHA_STANDARD;
     private boolean isNoSuggestionsField = false;
@@ -327,6 +329,10 @@ public final class RedlineImeService extends InputMethodService
         syncSoundPrefs();
         syncPrivacyState();
         clipboardStore.start();
+    }
+
+    private boolean isVoiceBlocked() {
+        return isPasswordField && !isConsoleField;
     }
 
     private boolean isPrivateSession() {
@@ -969,6 +975,7 @@ public final class RedlineImeService extends InputMethodService
         isPasswordField = false;
         isTerminalField = false;
         isTerminalPackage = false;
+        isConsoleField = false;
         isUrlOrEmail = false;
         alphaVariant = KeyboardLayouts.ALPHA_STANDARD;
         isNoSuggestionsField = false;
@@ -1039,6 +1046,12 @@ public final class RedlineImeService extends InputMethodService
                 && !getPackageName().equals(pkg)
                 && isLikelyRemoteOrConsolePackage(pkgLow);
         isTerminalField = isTerminalPackage || isRawRemoteTerminal;
+        // Only trusted hosts: elsewhere this same shape can be a real password with "show" switched on
+        boolean posesAsPassword = cls == InputType.TYPE_CLASS_TEXT
+                && var == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                && (flags & InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0
+                && (isTerminalPackage || "dev.omalauncher".equals(pkg));
+        isConsoleField = posesAsPassword || (isTerminalField && !isPasswordField);
 
         isMultiLine = cls == InputType.TYPE_CLASS_TEXT && (
                 (flags & InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0
@@ -1198,7 +1211,7 @@ public final class RedlineImeService extends InputMethodService
             clearPendingExternalVoice();
             return;
         }
-        if (isPasswordField) {
+        if (isVoiceBlocked()) {
             clearPendingExternalVoice();
             return;
         }
@@ -1516,7 +1529,7 @@ public final class RedlineImeService extends InputMethodService
 
     @Override
     public void onVoiceToggle() {
-        if (isPasswordField) {
+        if (isVoiceBlocked()) {
             if (voiceController != null && voiceController.isListening()) {
                 voiceController.stop(false);
             }
@@ -1567,7 +1580,7 @@ public final class RedlineImeService extends InputMethodService
     public void onVoiceFinal(String formattedText) {
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || formattedText == null || formattedText.isEmpty()) return;
-        if (isPasswordField) {
+        if (isVoiceBlocked()) {
             clearVoiceComposing(ic);
             return;
         }
@@ -1606,7 +1619,8 @@ public final class RedlineImeService extends InputMethodService
 
         // commitText cleanly replaces active composing text ONCE with zero duplication
         voiceComposingActive = false;
-        boolean addTrail = allowAutoSpace && !out.endsWith("\n") && !out.endsWith(" ");
+        // Consoles rarely report the text before the cursor, so a trailing space keeps phrases apart
+        boolean addTrail = (allowAutoSpace || isConsoleField) && !out.endsWith("\n") && !out.endsWith(" ");
         String committed = (needSpace ? " " : "") + out + (addTrail ? " " : "");
         if (!safeCommitText(ic, committed, 1)) return;
         markSelfEdit(committed.length());
@@ -1659,7 +1673,7 @@ public final class RedlineImeService extends InputMethodService
     }
 
     private void launchVoiceCaptureActivity() {
-        if (isPasswordField) return;
+        if (isVoiceBlocked()) return;
         String originPkg = currentPackageName;
         int originFieldId = currentFieldId;
         if (originPkg == null || originPkg.isEmpty()) {
